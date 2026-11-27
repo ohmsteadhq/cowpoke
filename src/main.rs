@@ -22,6 +22,7 @@ mod panels;
 mod services;
 mod store;
 mod tags;
+mod telemetry;
 mod tsdb;
 mod web;
 
@@ -50,7 +51,8 @@ Usage:
   cowpoke twins train [name]            have Foreman retrain the twins' regressions now (COWPOKE_DATA)
   cowpoke twins reset <name>            forget what a twin learned: a new normal after a recipe change or a repair
 
-Hub settings (environment): COWPOKE_DATA, COWPOKE_CONFIG, COWPOKE_BIND, COWPOKE_ADMIN_PASSWORD, COWPOKE_LOG
+Hub settings (environment): COWPOKE_DATA, COWPOKE_CONFIG, COWPOKE_BIND, COWPOKE_ADMIN_PASSWORD, COWPOKE_LOG,
+  COWPOKE_TELEMETRY (off to stop the anonymous daily usage ping)
   Two hubs (active + standby): COWPOKE_PEER (the other hub's URL), COWPOKE_CLUSTER_KEY, COWPOKE_NODE, COWPOKE_FAILOVER_S
 Agent settings (environment): COWPOKE_HUB (the hub's URL, or several separated by commas), COWPOKE_AGENT_TOKEN
   (an agent's or a pool's token), COWPOKE_NODE (a pool worker's name; default: the hostname), COWPOKE_DATA, COWPOKE_LOG";
@@ -210,6 +212,8 @@ async fn run_hub(data_dir: PathBuf) -> Result<()> {
         app.cfg.get().services.len(),
         config_path.display()
     );
+    let telemetry_cfg = app.cfg.clone();
+    telemetry::spawn(&data_dir, "hub", move || Some(telemetry_cfg.get()));
 
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
@@ -259,6 +263,7 @@ async fn run_agent(data_dir: PathBuf) -> Result<()> {
         .filter(|t| !t.trim().is_empty())
         .context("set COWPOKE_AGENT_TOKEN to the token the hub showed when you created this agent (or pool)")?;
     let edge = agent::edge::Edge::new(&data_dir)?;
+    telemetry::spawn(&data_dir, "agent", || None);
     let cancel = tokio_util::sync::CancellationToken::new();
     let stop = cancel.clone();
     tokio::spawn(async move {

@@ -35,6 +35,7 @@ Open http://localhost:8080 and sign in as `admin`. Each simulated device listens
 | `COWPOKE_DATA` | `/data` | Config, users, certificates, history |
 | `COWPOKE_CONFIG` | `/data/cowpoke.yaml` | Service configuration |
 | `COWPOKE_BIND` | `0.0.0.0:8080` | Web UI and API |
+| `COWPOKE_TELEMETRY` | on | `off` (or `DO_NOT_TRACK=1`) stops the anonymous daily usage ping: version, OS, container or not, and service counts per protocol. No names, addresses or data. |
 
 Live capture for the traffic monitor needs root and the capture capabilities: `--user 0 --cap-add NET_RAW --cap-add NET_ADMIN --network host`. Run the monitor in its own container if the hub should stay unprivileged. Replaying pcap files needs none of that.
 

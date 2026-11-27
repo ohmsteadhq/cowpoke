@@ -62,6 +62,8 @@ For something closer to a real plant, `examples/plant.yaml` has four machines on
 | `COWPOKE_SOURCE_URL` | | Where this copy's source code is, shown under Settings > About and at `GET /api/about`. Optional. |
 | `COWPOKE_HUB` | | Agent only: the hub's URL (`https://…`) |
 | `COWPOKE_AGENT_TOKEN` | | Agent only: the token the hub showed when the agent was created |
+| `COWPOKE_TELEMETRY` | on | `off` stops the anonymous daily usage ping. `DO_NOT_TRACK=1` does too. See [Usage ping](#usage-ping). |
+| `COWPOKE_TELEMETRY_URL` | `https://telemetry.ohmstead.io/v1/cowpoke` | Where the usage ping goes |
 
 The web UI has no HTTPS of its own. Off a trusted network, put it behind a reverse proxy (Caddy, Traefik, nginx) that terminates TLS.
 
@@ -525,6 +527,18 @@ These aren't built yet:
 - Traffic monitor: S7comm-plus (S7-1200/1500) and encrypted OPC UA contents, DNP3, PROFINET, out-of-order TCP reassembly
 - MQTT: Sparkplug datasets and templates, Sparkplug primary-host STATE awareness and a new bdSeq per reconnect (it changes per start), MQTT 5, TLS on the built-in broker, persistent sessions and QoS 2 delivery (QoS 2 publishes are accepted and passed on at QoS 1)
 - EtherNet/IP: connected (Forward Open) messaging, arrays beyond one element, UDTs other than STRING, tag browsing, batching client reads into Multiple Service Packets
+
+## Usage ping
+
+A hub or agent sends Ohmstead one small, anonymous JSON document a minute after it starts, then once a day, so we can tell how many copies of Cowpoke are running and which protocols they use. It holds:
+
+- a random install id, kept in `telemetry_id` in the data folder (delete the file for a new one)
+- Cowpoke's version, `hub` or `agent`, the OS and CPU architecture, and whether it runs in a container
+- how many services of each protocol and mode it has, for example `"modbus_server": 2`
+
+It never holds service names or ids, addresses, tags, values, users or anything from your devices. Cowpoke logs the ping's destination at start. A failed send is ignored, so air-gapped sites lose nothing.
+
+To turn it off, set `COWPOKE_TELEMETRY=off` or `DO_NOT_TRACK=1`.
 
 ## License
 

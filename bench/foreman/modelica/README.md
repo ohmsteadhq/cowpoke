@@ -93,6 +93,37 @@ These are clean skids, each a single machine with a well-fitting model, so they'
 plant (`../plant/`, `../hydraulic/`). Their value is that faults come out of the library's physics, and
 they're cheap to make in quantity.
 
+## Randomised plants
+
+`python3 skids.py --random N [seed0]` draws a plant per seed: centrifugal or lobe, with random sizes
+(the centrifugal: head curve ×0.85–1.1, pipe 50–200 m of DN120–200, valve 1–3 bar, suction tank
+1.1–1.6 bar, delivery 1.5–3 bar; the lobe: slip ×0.5–1.5, pipe 30–120 m of DN50–80, exchanger
+ζ 20–60, delivery 1.2–2.5 bar). A healthy hour is simulated first, and the plant is drawn again if it
+would cavitate when healthy (NPSH margin under 0.5 m) or overload the motor (over 105 A). Its twin
+learns from three healthy hours (each with its own speed profile), then gets a test hour. About one
+test hour in five is healthy. The rest get one fault at a random severity, from the start or from a
+random minute between 15 and 45. ~42 s a plant.
+
+**40 plants (seeds 1000–1039): 33 of 33 faults caught, and no false holds.** That covers 7 healthy test
+hours, the hours before each fault, and 120 training hours: not one hold.
+
+| Fault | Severities drawn | Caught | Median time to hold |
+|---|---|---|---|
+| lobe wear (from the start) | slip ×1.7–2.8 | 8 of 8 | 1.2 min |
+| supply sag, 5–30 s | 13–23 % | 7 of 7 | at once |
+| blockage (lobe) | valve to 41–78 % | 5 of 5 | 1.0 min |
+| valve throttled (centrifugal) | to 46–76 % | 5 of 5 | at once |
+| strainer clog, over 10 min | 9–17× | 5 of 5 | 7.7 min (up to 18 min at 9×) |
+| bearing drag | 0.066 | 1 of 1 | 1.5 min |
+| tank drawdown, over 10 min | 0.75 bar | 1 of 1 | 2.3 min |
+| impeller wear (from the start) | 4.8 % | 1 of 1 | 25 min (it sits at the 4 % floor) |
+
+That's encouraging, not proof. Each plant is one clean machine with transmitter noise and nothing else
+going on: no product changes, no neighbours, no slow drifts. The severity ranges also start above
+where the twins struggle (the smallest drawn wear, 4.8 %, took 25 min). Some faults came up only once
+in 40 draws. Next would be wider and milder severities, many more seeds, and plants with the process
+variation the buttercream bench has.
+
 ## Watch a skid live
 
 `feed.py` plays a run into a running Cowpoke in real time. Each row goes into a Modbus server

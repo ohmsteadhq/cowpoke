@@ -15,6 +15,13 @@ package CowpokeSkids "Pump skids on drives, from the Modelica Standard Library, 
     parameter Real suctionDrop = 0 "The suction tank's pressure falls this much (bar) over 10 min from tFault";
     parameter Real strainerClog = 1 "The suction strainer's resistance grows to this many times over 10 min from tFault";
     parameter SI.Time tFault = 1e9 "When drag, the valve, the tank and the strainer change";
+    // --- the plant's sizes (randomised by skids.py --random) --------------------------------
+    parameter Real headScale = 1 "The pump's head curve, scaled (a different impeller)";
+    parameter SI.Length pipeLength = 100;
+    parameter SI.Diameter pipeDiameter = 0.15;
+    parameter SI.Pressure valveDp = 2e5 "Throttle valve ΔP at 35 kg/s, fully open";
+    parameter SI.Pressure tankP = 1.2e5 "Suction tank";
+    parameter SI.Pressure sinkP = 2e5 "Where the pump delivers to";
 
     inner Modelica.Fluid.System system(energyDynamics = Modelica.Fluid.Types.Dynamics.SteadyState,
       massDynamics = Modelica.Fluid.Types.Dynamics.SteadyState, m_flow_start = 30);
@@ -24,14 +31,14 @@ package CowpokeSkids "Pump skids on drives, from the Modelica Standard Library, 
 
     Real ramp = if time > tFault then min(1, (time - tFault) / 600) else 0 "A fault coming in over 10 min";
     Modelica.Fluid.Sources.Boundary_pT tank(redeclare package Medium = Medium, use_p_in = true, nPorts = 1);
-    Modelica.Blocks.Sources.RealExpression tankPressure(y = 1.2e5 - suctionDrop * 1e5 * ramp);
+    Modelica.Blocks.Sources.RealExpression tankPressure(y = tankP - suctionDrop * 1e5 * ramp);
     Loss strainer(redeclare package Medium = Medium, m_flow_start = 30) "≈0.05 bar at 35 kg/s, clean";
     Modelica.Blocks.Sources.RealExpression strainerK(y = 4 * (1 + (strainerClog - 1) * ramp));
     Modelica.Fluid.Machines.Pump pump(redeclare package Medium = Medium,
       N_nominal = 1500, m_flow_start = 30, p_a_start = 1.2e5, p_b_start = 4e5,
       redeclare function flowCharacteristic =
         Modelica.Fluid.Machines.BaseClasses.PumpCharacteristics.quadraticFlow(
-          V_flow_nominal = {0, 0.03, 0.06}, head_nominal = {50, 42, 25} * (1 - wear)),
+          V_flow_nominal = {0, 0.03, 0.06}, head_nominal = {50, 42, 25} * headScale * (1 - wear)),
       redeclare function efficiencyCharacteristic =
         Modelica.Fluid.Machines.BaseClasses.PumpCharacteristics.constantEfficiency(eta_nominal = 0.75));
     // Cavitation: when the suction head available falls below what the pump needs (NPSHr, rising with
@@ -44,11 +51,11 @@ package CowpokeSkids "Pump skids on drives, from the Modelica Standard Library, 
     Loss cavitation(redeclare package Medium = Medium, m_flow_start = 30);
     Modelica.Blocks.Sources.RealExpression cavitationHead(y = 995 * 9.81 * 4 * max(0, NPSHr - NPSHa) * (1 + 0.3 * rag));
     Modelica.Blocks.Sources.RealExpression noK(y = 0);
-    Modelica.Fluid.Pipes.StaticPipe pipe(redeclare package Medium = Medium, length = 100, diameter = 0.15);
+    Modelica.Fluid.Pipes.StaticPipe pipe(redeclare package Medium = Medium, length = pipeLength, diameter = pipeDiameter);
     Modelica.Fluid.Valves.ValveIncompressible valve(redeclare package Medium = Medium,
-      CvData = Modelica.Fluid.Types.CvTypes.OpPoint, dp_nominal = 2e5, m_flow_nominal = 35);
+      CvData = Modelica.Fluid.Types.CvTypes.OpPoint, dp_nominal = valveDp, m_flow_nominal = 35);
     Modelica.Blocks.Sources.RealExpression opening(y = if time > tFault then valveOpen else 1);
-    Modelica.Fluid.Sources.FixedBoundary sink(redeclare package Medium = Medium, p = 2e5, nPorts = 1);
+    Modelica.Fluid.Sources.FixedBoundary sink(redeclare package Medium = Medium, p = sinkP, nPorts = 1);
 
     // --- what the skid's instruments read --------------------------------------------------
     output Real suction_bar = pump.port_a.p / 1e5;
@@ -170,6 +177,11 @@ package CowpokeSkids "Pump skids on drives, from the Modelica Standard Library, 
     import Modelica.Units.SI;
     replaceable package Medium = Modelica.Media.Water.ConstantPropertyLiquidWater;
     parameter Real lobeWear = 1 "Slip factor: 1 healthy, more as the lobes wear";
+    parameter Real slipHealthy(unit = "m3/(s.Pa)") = 1.2e-9 "The pump's slip when new";
+    parameter SI.Length pipeLength = 60;
+    parameter SI.Diameter pipeDiameter = 0.065;
+    parameter Real exchangerZeta = 40 "The heat exchanger's loss coefficient";
+    parameter SI.Pressure sinkP = 1.5e5;
     parameter Real valveOpen = 1 "Outlet valve opening after tFault (a partial blockage below 1)";
     parameter SI.Time tFault = 1e9;
     inner Modelica.Fluid.System system(energyDynamics = Modelica.Fluid.Types.Dynamics.SteadyState,
@@ -177,14 +189,14 @@ package CowpokeSkids "Pump skids on drives, from the Modelica Standard Library, 
     Modelica.Mechanics.Rotational.Components.IdealGear gearbox(ratio = 4);
     Modelica.Mechanics.Rotational.Components.Inertia pumpInertia(J = 0.5);
     Modelica.Fluid.Sources.FixedBoundary tank(redeclare package Medium = Medium, p = 1.1e5, nPorts = 1);
-    PDPump pump(redeclare package Medium = Medium, D = 1.2e-3, slip = 1.2e-9, slipFactor = lobeWear,
+    PDPump pump(redeclare package Medium = Medium, D = 1.2e-3, slip = slipHealthy, slipFactor = lobeWear,
       m_flow_start = 7, dp_start = -4e5);
-    Modelica.Fluid.Pipes.StaticPipe pipe(redeclare package Medium = Medium, length = 60, diameter = 0.065);
-    Modelica.Fluid.Fittings.SimpleGenericOrifice exchanger(redeclare package Medium = Medium, diameter = 0.05, zeta = 40);
+    Modelica.Fluid.Pipes.StaticPipe pipe(redeclare package Medium = Medium, length = pipeLength, diameter = pipeDiameter);
+    Modelica.Fluid.Fittings.SimpleGenericOrifice exchanger(redeclare package Medium = Medium, diameter = 0.05, zeta = exchangerZeta);
     Modelica.Fluid.Valves.ValveIncompressible valve(redeclare package Medium = Medium,
       CvData = Modelica.Fluid.Types.CvTypes.OpPoint, dp_nominal = 1e5, m_flow_nominal = 7);
     Modelica.Blocks.Sources.RealExpression opening(y = if time > tFault then valveOpen else 1);
-    Modelica.Fluid.Sources.FixedBoundary sink(redeclare package Medium = Medium, p = 1.5e5, nPorts = 1);
+    Modelica.Fluid.Sources.FixedBoundary sink(redeclare package Medium = Medium, p = sinkP, nPorts = 1);
     output Real suction_bar = pump.port_a.p / 1e5;
     output Real discharge_bar = pump.port_b.p / 1e5;
     output Real flow_m3h = pump.V * 3600;

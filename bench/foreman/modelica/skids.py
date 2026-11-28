@@ -14,6 +14,7 @@ Runs in two containers (no Python in the OpenModelica image):
   docker exec cp-om sh -c 'echo "installPackage(Modelica, \\"4.0.0\\");" > /tmp/i.mos && omc /tmp/i.mos'
   docker run -d --name cp-batch -v "$REPO":/src -v cowpoke-target:/target ... rust:1.93-bookworm sleep infinity  (cowpoke built)
   python3 skids.py [skid ...]    # on the host: simulate, replay, report → out/report.txt
+  python3 skids.py --random 24   # randomised plants and faults → out/random-report.txt, out/random.json
 """
 import csv
 import gzip
@@ -116,7 +117,7 @@ def speed_table(skid, seed, stop=HOUR):
     return "[" + "; ".join(f"{a:.2f}, {b}" for a, b in rows) + "]"
 
 
-def simulate(skid, name, seed, **plant):
+def simulate(skid, name, seed, extra=(), **plant):
     cfg = SKIDS[skid]
     mods = ", ".join([f"speedTable = {speed_table(skid, seed)}"] + [f"{k} = {v}" for k, v in plant.items()])
     with open(os.path.join(OUT, f"{name}.mo"), "w") as fh:
@@ -124,7 +125,7 @@ def simulate(skid, name, seed, **plant):
     with open(os.path.join(OUT, f"{name}.mos"), "w") as fh:
         fh.write(f'loadModel(Modelica, {{"4.1.0"}}); loadFile("CowpokeSkids.mo"); loadFile("out/{name}.mo");\n'
                  f'r := simulate({name}, stopTime={HOUR}, numberOfIntervals={HOUR * 10}, outputFormat="csv", '
-                 f'variableFilter="{"|".join(cfg["signals"])}", fileNamePrefix="out/{name}"); getErrorString();\n'
+                 f'variableFilter="{"|".join(list(cfg["signals"]) + list(extra))}", fileNamePrefix="out/{name}"); getErrorString();\n'
                  'print(r.messages);\n')
     res = subprocess.run(["docker", "exec", "cp-om", "omc", f"out/{name}.mos"], capture_output=True, text=True)
     if "finished successfully" not in res.stdout:
@@ -200,8 +201,119 @@ def bench(skid):
     return lines
 
 
+# --------------------------------------------------------------------------------- randomised plants
+
+# Plant sizes, each drawn uniformly; a fault, its severity and its onset (None: from the start of the
+# test hour). About one test hour in five has no fault.
+PLANTS = {
+    "centrifugal": {"headScale": (0.85, 1.1), "pipeLength": (50, 200), "pipeDiameter": (0.12, 0.2),
+                    "valveDp": (1e5, 3e5), "tankP": (1.1e5, 1.6e5), "sinkP": (1.5e5, 3e5)},
+    "lobe": {"slipHealthy": (0.6e-9, 1.8e-9), "pipeLength": (30, 120), "pipeDiameter": (0.05, 0.08),
+             "exchangerZeta": (20, 60), "sinkP": (1.2e5, 2.5e5)},
+}
+FAULTS = {
+    "centrifugal": [("impeller wear", "wear", (0.03, 0.15), False), ("bearing drag", "drag", (0.03, 0.2), True),
+                    ("valve throttled", "valveOpen", (0.4, 0.85), True), ("tank drawdown", "suctionDrop", (0.3, 0.9), True),
+                    ("strainer clog", "strainerClog", (5, 20), True), ("supply sag", "sagDepth", (0.1, 0.25), True)],
+    "lobe": [("lobe wear", "lobeWear", (1.3, 3.0), False), ("blockage", "valveOpen", (0.4, 0.85), True),
+             ("supply sag", "sagDepth", (0.1, 0.25), True)],
+}
+
+
+def column(name, var):
+    with open(os.path.join(OUT, f"{name}_res.csv")) as fh:
+        return [float(r[var]) for r in csv.DictReader(fh)]
+
+
+def random_bench(n, seed0):
+    lines = [f"randomised plants, seeds {seed0}..{seed0 + n - 1}: 3 healthy hours to learn, then a test hour", ""]
+    results = []
+    for k in range(n):
+        seed = seed0 + k
+        rnd = random.Random(seed)
+        skid = rnd.choice(list(PLANTS))
+        for attempt in range(6):
+            plant = {p: round(rnd.uniform(*r), 10) for p, r in PLANTS[skid].items()}
+            name = f"r{seed}_healthy0"
+            simulate(skid, name, seed=seed * 10, extra=("npsh_margin_m",) if skid == "centrifugal" else (), **plant)
+            cur = max(column(name, "current_a")[100:])
+            margin = min(column(name, "npsh_margin_m")) if skid == "centrifugal" else 99
+            if cur < 105 and margin > 0.5:
+                break
+        else:
+            lines.append(f"seed {seed}: no sane {skid} plant in 6 draws; skipped")
+            continue
+        data = os.path.join(OUT, f"r{seed}")
+        shutil.rmtree(data, ignore_errors=True)
+        os.makedirs(data)
+        with open(os.path.join(data, "twins.yaml"), "w") as fh:
+            fh.write(SKIDS[skid]["twins"])
+        held_healthy = 0
+        for h in range(TRAIN_HOURS):
+            name = f"r{seed}_healthy{h}"
+            if h:
+                simulate(skid, name, seed=seed * 10 + h, **plant)
+            tw = replay(data, convert(skid, name, T0 + h * HOUR, seed=seed * 10 + h))
+            held_healthy += sum(t["holding"] for t in tw.values())
+        fault = None if rnd.random() < 0.2 else rnd.choice(FAULTS[skid])
+        test = dict(plant)
+        onset = None
+        if fault:
+            label, param, rng, timed = fault
+            sev = round(rnd.uniform(*rng), 3)
+            test[param] = sev
+            onset = 0
+            if timed:
+                onset = round(rnd.uniform(15, 45) * 60)
+                if param == "sagDepth":
+                    test.update(tSag=onset, sagLength=round(rnd.uniform(5, 30), 1))
+                else:
+                    test["tFault"] = onset
+        name = f"r{seed}_test"
+        simulate(skid, name, seed=seed * 10 + 9, **test)
+        start = T0 + TRAIN_HOURS * HOUR
+        tw = next(iter(replay(data, convert(skid, name, start, seed=seed * 10 + 9)).values()))
+        eps = tw["episodes"]
+        if fault is None:
+            r = {"seed": seed, "skid": skid, "fault": None, "false": len(eps), "held_healthy": held_healthy}
+            lines.append(f"seed {seed} {skid:11} healthy test hour: {len(eps)} hold episodes; {held_healthy} hold ticks in training")
+        else:
+            first = next((e for e in eps if e["to"] - start >= onset), None)
+            before = sum(1 for e in eps if e["to"] - start < onset)
+            delay = (max(first["from"] - start, onset) - onset) / 60 if first else None
+            r = {"seed": seed, "skid": skid, "fault": fault[0], "param": fault[1], "severity": test[fault[1]], "onset_min": onset / 60,
+                 "caught": first is not None, "delay_min": delay, "false": before, "held_healthy": held_healthy,
+                 "why": first["why"] if first else None}
+            lines.append(f"seed {seed} {skid:11} {fault[0]:16} {fault[1]}={test[fault[1]]:<7} from {onset / 60:4.0f} min: "
+                         + (f"held {delay:4.1f} min in ({first['why']})" if first else "not caught")
+                         + (f"; {before} false holds before it" if before else "") + (f"; {held_healthy} hold ticks in training" if held_healthy else ""))
+        r["plant"] = plant
+        results.append(r)
+        print(lines[-1], flush=True)
+        with open(os.path.join(OUT, "random.json"), "w") as fh:
+            json.dump(results, fh, indent=1)
+    faults = [r for r in results if r["fault"]]
+    caught = [r for r in faults if r["caught"]]
+    lines += ["", f"{len(results)} plants: {len(caught)} of {len(faults)} faults caught; "
+              f"false holds: {sum(r['false'] for r in results)} episodes in test hours, "
+              f"{sum(1 for r in results if r['held_healthy'])} plants held while learning"]
+    by = {}
+    for r in faults:
+        by.setdefault(r["fault"], []).append(r)
+    for f, rs in sorted(by.items()):
+        d = sorted(r["delay_min"] for r in rs if r["caught"])
+        lines.append(f"  {f:16} {sum(r['caught'] for r in rs)} of {len(rs)} caught" + (f", median {d[len(d) // 2]:.1f} min" if d else "")
+                     + "".join(f"; missed {r['param']}={r['severity']}" for r in rs if not r["caught"]))
+    text = "\n".join(lines)
+    print("\n".join(lines[-len(by) - 2:]))
+    with open(os.path.join(OUT, "random-report.txt"), "w") as fh:
+        fh.write(text + "\n")
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
+    if len(sys.argv) > 1 and sys.argv[1] == "--random":
+        return random_bench(int(sys.argv[2]) if len(sys.argv) > 2 else 20, int(sys.argv[3]) if len(sys.argv) > 3 else 1000)
     lines = []
     for skid in sys.argv[1:] or list(SKIDS):
         got = bench(skid)

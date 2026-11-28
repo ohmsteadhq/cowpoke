@@ -70,6 +70,28 @@ These are clean skids, each a single machine with a well-fitting model, so they'
 plant (`../plant/`, `../hydraulic/`). Their value is that faults come out of the library's physics, and
 they're cheap to make in quantity.
 
+## Watch a skid live
+
+`feed.py` plays a run into a running Cowpoke in real time. Each row goes into a Modbus server
+service's holding registers (float32, registers 0, 2, 4… in column order), and a Modbus client service
+polls them back as tags, as a SCADA would read a real skid. A twin on those tags then learns and holds
+live. The services to add (ports and tag names are free):
+
+```yaml
+  - { id: skid-sim, kind: modbus, mode: server, settings: { port: 5030 }, tags: [freq@0, current@2, out_voltage@4, discharge@6, suction@8, flow@10 as float32] }
+  - { id: skid, kind: modbus, mode: client, settings: { host: 127.0.0.1, port: 5030, poll_ms: 100 }, tags: [the same] }
+```
+
+Then add the skid's twin to `twins.yaml` (`P-1` above, on `skid/...`), and copy its trained state from
+`out/centrifugal-train/twins.json` into the instance's `twins.json` while Cowpoke is stopped. Then:
+
+```bash
+python3 feed.py out/centrifugal_throttled.csv.gz --from-min 22    # the valve throttles in 8 min later
+```
+
+First try (2026-11-28): P-1 learned live at z ≈ 0, then held within a minute of the valve throttling in
+(flow −9.1σ, ΔP +4.5σ, current −4.5σ). That matches the replay.
+
 ## Next
 
 - Cavitation (NPSH with a falling suction tank), a clogged suction strainer, supply sags (the ideal

@@ -25,38 +25,47 @@ production days, retraining their regressions every night, flagging faults.
 # the Ohmstead exports go in out/ (git-ignored: the drawing is a real project used as test data)
 python3 buttercream.py config
 python3 buttercream.py match
-python3 buttercream.py train --days 28     # ~90 s; writes out/train-report.txt, out/timeline.png
+python3 buttercream.py train --days 28     # ~8 min; writes out/train-report.txt, out/timeline.png
 ```
 
 ## What happened in 28 days (seed 0)
 
+The days are 2 s samples; live twins tick every 100 ms whatever the polling rate, and their warm-up,
+steadiness window, learning rate, trend and roughness all count ticks. `cowpoke twins replay` holds each
+row until the next on that clock (20 ticks a row here), so this is what the twins would do live. Until
+2026-11-28 it ticked once per row instead: one learned sample per 20 s of data, a 10-minute warm-up that
+took ~3.3 h of running, and a "60 s" trend that was 20 min long. The right-hand column is that run, from
+the same exports (it matches what this page used to say).
+
+- **Warm-up:** all 22 twins past warm-up on day 0 (was 16, and 22 by day 8).
 - **Night 1, Foreman retrained 5 twins** from nearby transmitters: the aerator from the product's
-  density × speed (error 0.43 → 0.11 A), the high-shear mixer from the batch temperature × speed²
-  (0.92 → 0.27 A), the cooler from its outlet temperature (0.50 → 0.19 A), the heater from its outlet
-  temperature, and the scraper agitator from the batch temperature and, spuriously, the hold tank's
-  level (a coincidence in this simulator, the kind a real plant has too).
-- **Warm-up:** 16 of 22 twins past warm-up after day 1, 22 by day 8. The small transfer pumps run
-  minutes a day, so they take longest.
+  density × speed (error 0.44 → 0.11 A), the high-shear mixer from the batch temperature and weight ×
+  speed (0.28 → 0.06 A), the scraper agitator from the batch weight × speed and temperature × speed²
+  (0.06 → 0.01 A), the cooler from its outlet temperature (0.41 → 0.20 A), and the heater from its
+  outlet temperature.
 
-| Event (answer key) | Days | What the twins did |
-|---|---|---|
-| Supply sag, 0.4 s | 6 | a −81σ DC bus blip on 13 drives in the same sample: the plant-wide signature |
-| Chocolate recipe (normal) | 9–11 | no holds. Every twin saw recipe 2 start and learned it as new (~3 h of running); then Foreman compared: the line machines run differently on it (the mixer's current error 3.3 A with the vanilla model, 0.37 A with its own), so they keep a model per recipe; utilities, conveyors, the blower and the dust collector run the same, so they went back to one model. Back on vanilla on day 12, the line machines took out what they had learned for it |
-| Cooler freeze-up, worse each day | 15–18 | HX-302 caught every day, from 520 min in on the first day to at once later |
-| Glycol fixed (normal) | 20 | HX-302 held while it re-learned |
-| Timing pump lobe wear | 16–24 | P-301 caught every day, ~70 min in on the first two days, then at once |
-| Lobes replaced (normal) | 25 | P-301 held while it re-learned |
-| Filler nozzle blockage, 40 min | 18 | P-401 at 37σ at once; the drive then tripped |
-| Mixer bearing, worse each day | 22–27 | not held until day 25, but the twin's own error rose from day 22 (bottom of the timeline) |
-| Conveyor jam | 25 | CV-412 at 20σ a minute in, 4 minutes before the drive tripped |
-| Air in the glycol loop | 26 | P-602 within 25 min |
-| Thick batch slug (travels down the line) | 4 | P-301, then HX-301, HX-302, P-401 over 18 min: Foreman reports **one** event that started at P-301 |
-| Thick batch slug, on a day P-301 already holds for lobe wear | 23 | HX-301, HX-302, P-401 within 12 s: one event, in flow order, "too close to tell where it started" |
+| Event (answer key) | Days | Live timing | Was (one tick per 2 s row) |
+|---|---|---|---|
+| Supply sag, 0.4 s | 6 | held on 14 drives (DC bus −81σ), one `supply` event: the sag fills a 2 s row, so the twins see 2 s of it | a −81σ DC bus blip on 13 drives |
+| Chocolate recipe (normal) | 9–11 | the high-shear mixer AG-201 held all three days (16, 18, 47 holds), P-301 on day 10. Recipe 2 was learned in 10 minutes of running, too little of a batch for Foreman to see that the mixer runs differently on it, so it went back to one model. The line machines (heater, cooler, aerator, both pumps) kept a model per recipe | no holds; AG-201 kept its own model (3.3 A → 0.37 A) |
+| Cooler freeze-up, worse each day | 15–18 | HX-302 caught every day: 496 min in, then 365 min, then at once | 520 min in, then at once |
+| Glycol fixed (normal) | 20 | HX-302 held while it re-learned | same |
+| Timing pump lobe wear | 16–24 | P-301 caught every day: 52–74 min in on days 16–21, at once from day 22 | ~70 min in on days 16–17, then at once |
+| Lobes replaced (normal) | 25 | P-301 held while it re-learned | same |
+| Filler nozzle blockage, 40 min | 18 | P-401 at 37σ at once; the drive then tripped | same |
+| Mixer bearing, worse each day | 22–27 | blips on days 22–24, holds on days 25 and 27, but AG-201 holds every batch anyway (below), so these can't be credited to the bearing | held from day 24 |
+| Conveyor jam | 25 | CV-412 at 9σ a minute in, before the drive tripped | at 20σ a minute in |
+| Air in the glycol loop | 26 | P-602 within a minute | within 25 min |
+| Thick batch slug (travels down the line) | 4 | P-301, HX-301, HX-302, AE-401, P-401 within 2 min, but Foreman chained them to the scraper agitator's batch hold and said it started at AG-202 | P-301 then the line over 18 min: one event that started at P-301 |
+| Thick batch slug, on a day P-301 already holds for lobe wear | 23 | held on every line machine, chained to AG-202 again | HX-301, HX-302, P-401 within 12 s: one event, "too close to tell where it started" |
 
-16 holds in 28 days matched no event: short ~1σ creeps at Monday start-ups, and the scraper agitator
-on the first chocolate morning (7). It runs through the night, so it learned chocolate from the small
-night batches before the day's full ones came; the answer key leaves it off the recipe list though
-chocolate does load it.
+**1,239 holds in 28 days matched no event (was 4)**: the scraper agitator AG-202 (998) and the
+high-shear mixer AG-201 (206), every batch, every production day. Their load follows the batch: the
+weight climbs from ~300 to 1,500 kg over each charge. A 10-minute warm-up on day 0 covered part of one
+charge; the full batch then reads ~4.6σ high, so the twin holds on it, and because it holds it never
+learns it. The nightly retrain only sees what was learned, so it can't fix it either. A batch machine
+needs a warm-up that spans a whole batch, or a way to learn out of a hold that repeats every cycle.
+The rest: P-301 (20), HX-302 (11), P-401 (2), SC-101 and CV-412 (1 each).
 
 ## The plant, not just the machines
 
@@ -85,10 +94,17 @@ and off-page connectors). Foreman uses them to group what the twins report (`pla
 - **Normal changes need context.** Before the recipe tag, the chocolate days held five twins for three
   days, and accepting chocolate as the new normal made vanilla look wrong afterwards. Now each twin keeps
   a model per recipe, and Foreman drops the split where the recipe makes no difference.
-- **Short events need fast data.** The 0.4 s sag is one sample at 2 s polling: a blip, not an episode.
-  The drives' own fault logs see more.
+- **Short events need fast data.** The 0.4 s sag is one sample at 2 s polling, and a replay holds a
+  sample until the next, so the twins see a 2 s sag and hold on it. At 100 ms it would be a blip. The
+  drives' own fault logs see more.
+- **A batch machine's warm-up must span a batch.** See the 1,239 holds above (found once the replay
+  ran on the live clock).
 
 ## Foreman's own synthetic data (a year, five shares)
+
+*Measured before the replay ran on the live clock (one tick per 2 s row: learning, warm-up and the
+trend windows 20× slower than live). Not rerun yet; read the comparisons between shares, not the
+absolute numbers.*
 
 `year.py` runs 365 days with ~120 seeded events on top of production (wear, process faults, faulty
 sensors, comms dropouts, recipe runs, repairs). With `synthetic:` in `twins.yaml`, once a twin has run

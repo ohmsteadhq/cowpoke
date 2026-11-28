@@ -1517,9 +1517,75 @@ struct DayStats {
     was_steady: bool,
 }
 
+const TICK_MS: i64 = TICK.as_millis() as i64;
+
+fn close_hold(s: &mut DayStats) {
+    if let Some((a, b, why, z)) = s.open.take() {
+        if b - a >= 30.0 {
+            s.episodes.push(json!({"from": a, "to": b, "minutes": round((b - a) / 60.0, 1), "peak_z": round(z, 1), "why": why}));
+        }
+    }
+}
+
+/// One live tick of a replay at `ms` (the data's clock), and what it did. `steady` and `holding`
+/// count ticks.
+fn replay_tick(tw: &mut Twin, s: &mut DayStats, ms: i64) {
+    tw.tick(DateTime::from_timestamp_millis(ms).unwrap_or_default());
+    let ts = ms as f64 / 1000.0;
+    let st = tw.live.last["status"].as_str().unwrap_or("");
+    let steady_now = tw.live.last.get("models").is_some();
+    if steady_now {
+        s.steady += 1;
+        if !s.was_steady && s.starts.len() < 50 {
+            s.starts.push(ts);
+        }
+    }
+    s.was_steady = steady_now;
+    if let Some(models) = tw.live.last.get("models").and_then(|m| m.as_object()) {
+        for (k, m) in models {
+            let z = m["z"].as_f64().unwrap_or(0.0);
+            if z.abs() >= 8.0 && s.blips.len() < 20 && s.blips.last().is_none_or(|b: &Value| ts - b["t"].as_f64().unwrap_or(0.0) > 60.0) {
+                s.blips.push(json!({"t": ts, "model": k, "z": round(z, 1)}));
+            }
+        }
+    }
+    if st == "no data" {
+        let why = tw.live.last["detail"].as_str().unwrap_or("").to_string();
+        match &mut s.nodata_open {
+            Some((_, last, _)) if ts - *last <= 10.0 => *last = ts,
+            _ => {
+                if let Some((a, b, w)) = s.nodata_open.take() {
+                    if b - a >= 60.0 {
+                        s.nodata.push(json!({"from": a, "to": b, "why": w}));
+                    }
+                }
+                s.nodata_open = Some((ts, ts, why));
+            }
+        }
+    }
+    if let Some(why) = st.strip_prefix("holding: ") {
+        s.holding += 1;
+        let z = tw.live.last["models"].as_object().map(|m| m.values().filter_map(|v| v["z"].as_f64()).fold(0.0f64, |a, b| a.max(b.abs()))).unwrap_or(0.0);
+        match &mut s.open {
+            Some((_, last, reason, peak)) if ts - *last <= 120.0 => {
+                *last = ts;
+                if z > *peak {
+                    *peak = z;
+                    *reason = why.to_string();
+                }
+            }
+            _ => {
+                close_hold(s);
+                s.open = Some((ts, ts, why.to_string(), z));
+            }
+        }
+    }
+}
+
 /// Feed recorded data through the twins in a data folder, file by file, as if it were live, and save
 /// what they learned after each file. Each file is CSV (optionally .gz): a `t` column (Unix seconds)
-/// then one column per `service/tag`. Returns, per file and twin, what happened.
+/// then one column per `service/tag`, at any interval: each row is held on the live 100 ms clock until
+/// the next. Returns, per file and twin, what happened.
 pub fn replay(data_dir: &std::path::Path, files: &[PathBuf]) -> anyhow::Result<Value> {
     use std::io::{BufRead, BufReader, Read};
     let t = Twins::open(data_dir);
@@ -1535,18 +1601,26 @@ pub fn replay(data_dir: &std::path::Path, files: &[PathBuf]) -> anyhow::Result<V
             cols.iter().map(|c| split(c).and_then(|k| routes.get(&k).cloned()).unwrap_or_default()).collect();
         let mut twins = t.twins.lock();
         let mut stats: Vec<DayStats> = twins.iter().map(|tw| DayStats { learned_before: tw.learned.learned, ..Default::default() }).collect();
-        let close = |s: &mut DayStats| {
-            if let Some((a, b, why, z)) = s.open.take() {
-                if b - a >= 30.0 {
-                    s.episodes.push(json!({"from": a, "to": b, "minutes": round((b - a) / 60.0, 1), "peak_z": round(z, 1), "why": why}));
-                }
-            }
-        };
+        // Live twins tick every TICK whatever the polling rate, and their windows, learning rate and
+        // warm-up count ticks: a row is held until the next one, ticking on the live clock.
+        let (mut prev_ms, mut next_ms): (Option<i64>, i64) = (None, 0);
         for line in lines {
             let line = line?;
             let mut fields = line.split(',');
             let Some(ts) = fields.next().and_then(|v| v.trim().parse::<f64>().ok()) else { continue };
-            let now = DateTime::from_timestamp_millis((ts * 1000.0) as i64).unwrap_or_default();
+            let ms = (ts * 1000.0).round() as i64;
+            let now = DateTime::from_timestamp_millis(ms).unwrap_or_default();
+            // Values keep the row's timestamp, so a gap goes stale after STALE_S just as a lost poll
+            // does live; past that every tick would say "no data", so the gap is skipped.
+            if let Some(prev) = prev_ms {
+                let until = ms.min(prev + (STALE_S + 1) * 1000);
+                while next_ms < until {
+                    for (tw, s) in twins.iter_mut().zip(stats.iter_mut()) {
+                        replay_tick(tw, s, next_ms);
+                    }
+                    next_ms += TICK_MS;
+                }
+            }
             for (i, f) in fields.enumerate() {
                 let Some(targets) = col_routes.get(i + 1) else { continue };
                 if targets.is_empty() {
@@ -1559,62 +1633,22 @@ pub fn replay(data_dir: &std::path::Path, files: &[PathBuf]) -> anyhow::Result<V
                     }
                 }
             }
-            for (tw, s) in twins.iter_mut().zip(stats.iter_mut()) {
-                tw.tick(now);
+            for s in stats.iter_mut() {
                 s.rows += 1;
-                let st = tw.live.last["status"].as_str().unwrap_or("");
-                let steady_now = tw.live.last.get("models").is_some();
-                if steady_now {
-                    s.steady += 1;
-                    if !s.was_steady && s.starts.len() < 50 {
-                        s.starts.push(ts);
-                    }
-                }
-                s.was_steady = steady_now;
-                if let Some(models) = tw.live.last.get("models").and_then(|m| m.as_object()) {
-                    for (k, m) in models {
-                        let z = m["z"].as_f64().unwrap_or(0.0);
-                        if z.abs() >= 8.0 && s.blips.len() < 20 && s.blips.last().is_none_or(|b: &Value| ts - b["t"].as_f64().unwrap_or(0.0) > 60.0) {
-                            s.blips.push(json!({"t": ts, "model": k, "z": round(z, 1)}));
-                        }
-                    }
-                }
-                if st == "no data" {
-                    let why = tw.live.last["detail"].as_str().unwrap_or("").to_string();
-                    match &mut s.nodata_open {
-                        Some((_, last, _)) if ts - *last <= 10.0 => *last = ts,
-                        _ => {
-                            if let Some((a, b, w)) = s.nodata_open.take() {
-                                if b - a >= 60.0 {
-                                    s.nodata.push(json!({"from": a, "to": b, "why": w}));
-                                }
-                            }
-                            s.nodata_open = Some((ts, ts, why));
-                        }
-                    }
-                }
-                if let Some(why) = st.strip_prefix("holding: ") {
-                    s.holding += 1;
-                    let z = tw.live.last["models"].as_object().map(|m| m.values().filter_map(|v| v["z"].as_f64()).fold(0.0f64, |a, b| a.max(b.abs()))).unwrap_or(0.0);
-                    match &mut s.open {
-                        Some((_, last, reason, peak)) if ts - *last <= 120.0 => {
-                            *last = ts;
-                            if z > *peak {
-                                *peak = z;
-                                *reason = why.to_string();
-                            }
-                        }
-                        _ => {
-                            close(s);
-                            s.open = Some((ts, ts, why.to_string(), z));
-                        }
-                    }
-                }
             }
+            // Rows faster than the live tick update the values without a tick of their own, as a
+            // poll between ticks would.
+            if ms >= next_ms {
+                for (tw, s) in twins.iter_mut().zip(stats.iter_mut()) {
+                    replay_tick(tw, s, ms);
+                }
+                next_ms = ms + TICK_MS;
+            }
+            prev_ms = Some(ms);
         }
         let mut per = serde_json::Map::new();
         for (tw, s) in twins.iter_mut().zip(stats.iter_mut()) {
-            close(s);
+            close_hold(s);
             if let Some((a, b, w)) = s.nodata_open.take() {
                 if b - a >= 60.0 {
                     s.nodata.push(json!({"from": a, "to": b, "why": w}));
@@ -1843,6 +1877,45 @@ mod tests {
             now += chrono::TimeDelta::milliseconds(100);
         }
         now
+    }
+
+    /// Ten minutes of steady running at `step_ms` a row, replayed into a fresh data folder: what was learned.
+    fn replay_steady(step_ms: i64, gap: Option<(i64, i64)>) -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("twins.yaml"), "twins:\n  - {name: p1, freq: d/f, current: d/i, discharge: d/pd, suction: d/ps, warmup_s: 60}\n").unwrap();
+        let mut csv = String::from("t,d/f,d/i,d/pd,d/ps\n");
+        let (f, r): (f64, f64) = (50.0, 50.0 / 60.0);
+        let mut ms = 0;
+        let mut k = 0;
+        while ms < 600_000 {
+            if !gap.is_some_and(|(a, b)| ms >= a && ms < b) {
+                let wob = ((k % 7) as f64 - 3.0) * 0.003;
+                let i = (100.0 + 300.0 * r * r + 600.0 * r.powi(4)).sqrt() + wob * 10.0;
+                let dp = 1.0 + 4.0 * r * r + wob;
+                csv += &format!("{:.3},{f},{i},{},{}\n", 1.8e9 + ms as f64 / 1000.0, dp + 0.3 + wob * 0.2, 0.3 + wob * 0.2);
+            }
+            ms += step_ms;
+            k += 1;
+        }
+        let path = dir.path().join("day.csv");
+        std::fs::write(&path, csv).unwrap();
+        replay(dir.path(), &[path]).unwrap()[0]["twins"]["p1"].clone()
+    }
+
+    #[test]
+    fn replay_ticks_on_the_live_clock_whatever_the_row_interval() {
+        // Live, a twin learns once a second of steady running. So must a replay of 2 s rows, 1 s
+        // rows or 50 ms rows: the warm-up and windows count ticks, not rows.
+        for step in [2000, 1000, 100, 50] {
+            let r = replay_steady(step, None);
+            let learned = r["learned"].as_u64().unwrap();
+            assert!((595..=600).contains(&learned), "{step} ms rows: learned {learned} in 600 s");
+            assert_eq!(r["baseline"], true);
+        }
+        // A five-minute hole in the data is no data, not five minutes of the last row.
+        let r = replay_steady(2000, Some((120_000, 420_000)));
+        let learned = r["learned"].as_u64().unwrap();
+        assert!((290..=310).contains(&learned), "learned {learned} with a 300 s gap");
     }
 
     #[test]

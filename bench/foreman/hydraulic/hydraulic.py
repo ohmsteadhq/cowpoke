@@ -8,12 +8,15 @@ Schütze, I2MTC 2015, doi:10.1109/I2MTC.2015.7151267.
 
   python3 hydraulic.py fetch     # out/raw/: the UCI zip (77 MB), unpacked
   python3 hydraulic.py run       # convert to 10 Hz Cowpoke CSVs, replay them in order, score the holds
+  python3 hydraulic.py run --flow   # the same with a flow model on FS1 (see README: it holds every cycle)
 
 The rig's main pump is driven by a fixed-speed motor, and the data has its power (EPS1), not its
 current or speed. The twin gets a constant 50 Hz and a current worked out from the power (400 V, cos φ
 0.85: I = P / (√3·400·0.85)), so it models current² against the pump's outlet pressure (PS1) and the
-oil temperature (TS1), the two things that set the motor's load. Flow (FS1) is context only: a leaking
-pump moves it, so it would explain the fault away.
+oil temperature (TS1), the two things that set the motor's load. With --flow it also gets PS1 as its
+discharge pressure and FS1 as its flow, and models flow against speed and pressure (a displacement
+pump's slip). FS1 is behind the load valve, though, not at the pump: for ~9 s of each cycle the valve is
+shut, the pump's flow goes over the relief valve, and FS1 reads 0.
 """
 import gzip
 import json
@@ -44,7 +47,6 @@ twins:
     kind: drive_load
     freq: rig/motor_hz
     current: rig/motor_a
-    flow: rig/FS1
     inputs: [rig/PS1, rig/TS1]
     f_base: 50
 """
@@ -108,7 +110,7 @@ def cowpoke_bin():
     sys.exit("build cowpoke first (cargo build --release)")
 
 
-def run():
+def run(flow=False):
     prof, files = convert()
     data = os.path.join(OUT, "train")
     os.makedirs(data, exist_ok=True)
@@ -116,7 +118,7 @@ def run():
         if os.path.exists(os.path.join(data, f)):
             os.remove(os.path.join(data, f))
     with open(os.path.join(data, "twins.yaml"), "w") as fh:
-        fh.write(TWINS_YAML)
+        fh.write(TWINS_YAML + ("    discharge: rig/PS1\n    flow: rig/FS1\n" if flow else ""))
     env = {**os.environ, "COWPOKE_DATA": data, "COWPOKE_LOG": "warn"}
     log = []
     for path in files:
@@ -183,4 +185,4 @@ def report(prof, log, state):
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    {"fetch": fetch, "run": run}.get(cmd, lambda: sys.exit(__doc__))()
+    {"fetch": fetch, "run": lambda: run("--flow" in sys.argv)}.get(cmd, lambda: sys.exit(__doc__))()

@@ -52,7 +52,7 @@ the same exports (it matches what this page used to say).
 | Chocolate recipe (normal) | 9–11 | blips only on days 9 and 11. P-301 held late on day 10. Recipe 2 was learned over a whole batch, and Foreman kept AG-201's own model for it (3.6 A → 0.16 A), and the scraper's and the line machines' too | no holds; AG-201 kept its own model (3.3 A → 0.37 A) |
 | Cooler freeze-up, worse each day | 15–18 | HX-302 caught every day: 496 min in, then 365 min, then at once | 520 min in, then at once |
 | Glycol fixed (normal) | 20 | HX-302 held while it re-learned | same |
-| Timing pump lobe wear | 16–24 | P-301 caught every day: 52–74 min in on days 16–21, at once from day 22 | ~70 min in on days 16–17, then at once |
+| Timing pump lobe wear | 16–24 | P-301 caught every day: 52–65 min in on days 16–18, 2 min on day 20 and 29 on day 21 (its flow model: the worn lobes slip, so less flow at the same speed), at once from day 22 | ~70 min in on days 16–17, then at once |
 | Lobes replaced (normal) | 25 | P-301 held while it re-learned | same |
 | Filler nozzle blockage, 40 min | 18 | P-401 at 37σ at once; the drive then tripped | same |
 | Mixer bearing, worse each day | 22–27 | blips on day 22. Held from day 23: 175 min in, 647 min on day 24, then 41 and 37 min | held from day 24 |
@@ -61,8 +61,10 @@ the same exports (it matches what this page used to say).
 | Thick batch slug (travels down the line) | 4 | P-301, HX-301, HX-302, AE-401, P-401 within 2 min: one event that started at P-301 | P-301 then the line over 18 min: one event that started at P-301 |
 | Thick batch slug, on a day P-301 already holds for lobe wear | 23 | P-301 → HX-301 → HX-302 → AE-401 → P-401 within 2 min: one event, "too close to tell where it started" | HX-301, HX-302, P-401 within 12 s: one event, "too close to tell where it started" |
 
-**36 holds in 28 days matched no event (was 4 at one tick per row): P-301 (20), HX-302 (11), P-401 (2),
-AG-201, SC-101 and CV-412 (1 each).** The first live-clock run had 1,239. The scraper agitator AG-202
+**31 holds in 28 days matched no event (was 4 at one tick per row): P-301 (15), HX-302 (11), P-401 (2),
+AG-201, SC-101 and CV-412 (1 each).** P-301's timing pump now has a flow model too (FT-301 against speed
+and ΔP). It caught the lobe wear sooner on days 20 and 21, and P-301 had 5 fewer holds that matched
+nothing (36 in all before it). The first live-clock run had 1,239. The scraper agitator AG-202
 (998) and the high-shear mixer AG-201 (206) held on every batch. Their load follows the batch: the
 weight climbs from ~300 to 1,500 kg over each charge. A 10-minute warm-up covered part of one charge,
 and the full batch then read ~4.6σ high. A twin learns nothing while it holds, and the nightly retrain

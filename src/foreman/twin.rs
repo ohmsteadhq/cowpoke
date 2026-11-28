@@ -10,6 +10,8 @@
 //!   ΔP  = a + b·r²              pump curve meets system curve (affinity laws), r = f / f_base
 //!   I²  = c + d·r² + e·r⁴       magnetizing current² + torque current²
 //!   Vdc = g + h·(I·Vout)/1000   bus droop with load
+//!   Q   = a + b·r + c·ΔP        a displacement pump's flow, less slip (leakage) with pressure
+//!   Q²  = a + b·r² + c·ΔP       a centrifugal pump's flow, from its curve
 //! ```
 //!
 //! What the twin can't explain is the residual; residuals are the foreman's evidence for
@@ -65,9 +67,11 @@ pub struct TwinDef {
     pub discharge: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suction: Option<String>,
-    /// Context: read and shown with the twin, not modelled yet.
+    /// The pump's flow: modelled from speed (and ΔP, when there is a discharge pressure), so a pump
+    /// that leaks inside or wears shows as less flow than its speed and pressure call for. Never an input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
+    /// Context: read and shown with the twin, not modelled yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -216,7 +220,7 @@ impl TwinDef {
     /// The signals a sample needs, fresh.
     fn signals(&self) -> Vec<(&'static str, &String)> {
         let mut v = vec![("freq", &self.freq), ("current", &self.current)];
-        for (role, k) in [("discharge", &self.discharge), ("suction", &self.suction), ("out_voltage", &self.out_voltage), ("dc_bus", &self.dc_bus)] {
+        for (role, k) in [("discharge", &self.discharge), ("suction", &self.suction), ("flow", &self.flow), ("out_voltage", &self.out_voltage), ("dc_bus", &self.dc_bus)] {
             if let Some(k) = k {
                 v.push((role, k));
             }
@@ -226,7 +230,7 @@ impl TwinDef {
 
     /// Context signals: shown with the twin, never required.
     fn context(&self) -> Vec<(&'static str, &String)> {
-        [("flow", &self.flow), ("level", &self.level), ("temperature", &self.temperature)]
+        [("level", &self.level), ("temperature", &self.temperature)]
             .into_iter()
             .filter_map(|(r, k)| k.as_ref().map(|k| (r, k)))
             .collect()
@@ -259,6 +263,15 @@ impl TwinDef {
             TwinKind::PumpPdVfd => vec![Kind::DpPd, Kind::CurrentPd],
             TwinKind::DriveLoad => vec![Kind::Current],
         };
+        if self.flow.is_some() {
+            m.push(match (self.kind, self.discharge.is_some()) {
+                (TwinKind::PumpVfd, _) => Kind::Flow,
+                // A drive-load twin with a discharge pressure is a pump whose load sets the pressure
+                // (a hydraulic power unit): a displacement pump's flow.
+                (_, true) => Kind::FlowPd,
+                (_, false) => Kind::FlowSpeed,
+            });
+        }
         if self.dc_bus.is_some() && self.out_voltage.is_some() {
             m.push(Kind::Bus);
         }
@@ -277,6 +290,12 @@ enum Kind {
     DpPd,
     /// A positive-displacement pump's current: torque follows the pressure it pushes against.
     CurrentPd,
+    /// A centrifugal pump's flow, from its curve: Q² = a + b·r² + c·ΔP.
+    Flow,
+    /// A displacement pump's flow: a + b·r + c·ΔP (it slips back more as the pressure rises).
+    FlowPd,
+    /// A pump's flow with no pressure to go on: a + b·r + c·r².
+    FlowSpeed,
 }
 
 impl Kind {
@@ -285,6 +304,7 @@ impl Kind {
             Kind::Dp | Kind::DpPd => "dp",
             Kind::Current | Kind::CurrentPd => "current",
             Kind::Bus => "dc_bus",
+            Kind::Flow | Kind::FlowPd | Kind::FlowSpeed => "flow",
         }
     }
     fn label(self) -> &'static str {
@@ -292,6 +312,7 @@ impl Kind {
             Kind::Dp | Kind::DpPd => "differential pressure",
             Kind::Current | Kind::CurrentPd => "motor current",
             Kind::Bus => "DC bus",
+            Kind::Flow | Kind::FlowPd | Kind::FlowSpeed => "flow",
         }
     }
     fn unit(self) -> &'static str {
@@ -299,6 +320,8 @@ impl Kind {
             Kind::Dp | Kind::DpPd => "bar",
             Kind::Current | Kind::CurrentPd => "A",
             Kind::Bus => "V",
+            // Whatever the transmitter reads in (m³/h, l/min, gpm).
+            Kind::Flow | Kind::FlowPd | Kind::FlowSpeed => "",
         }
     }
     /// The smallest residual standard deviation believed: below this is transmitter noise.
@@ -308,6 +331,7 @@ impl Kind {
             // Meter resolution only: the relative floor scales with the motor (a 1 hp conveyor draws 0.5 A).
             Kind::Current | Kind::CurrentPd => 0.05,
             Kind::Bus => 2.0,
+            Kind::Flow | Kind::FlowPd | Kind::FlowSpeed => 0.01,
         }
     }
     /// The smallest residual believed, as a share of the expected value: product and weather move a
@@ -326,6 +350,9 @@ impl Kind {
             Kind::Bus => vec![1.0, s.current * s.out_voltage / 1000.0],
             Kind::DpPd => vec![1.0, r, r * r],
             Kind::CurrentPd => vec![1.0, r * r, s.dp, s.dp * s.dp],
+            Kind::Flow => vec![1.0, r * r, s.dp],
+            Kind::FlowPd => vec![1.0, r, s.dp],
+            Kind::FlowSpeed => vec![1.0, r, r * r],
         }
     }
     /// What the regression fits (current is fitted squared: magnetizing and torque currents add in quadrature).
@@ -334,10 +361,12 @@ impl Kind {
             Kind::Dp | Kind::DpPd => s.dp,
             Kind::Current | Kind::CurrentPd => s.current * s.current,
             Kind::Bus => s.dc_bus,
+            Kind::Flow => s.flow * s.flow,
+            Kind::FlowPd | Kind::FlowSpeed => s.flow,
         }
     }
     fn measured(self, y: f64) -> f64 {
-        if matches!(self, Kind::Current | Kind::CurrentPd) { y.max(0.0).sqrt() } else { y }
+        if matches!(self, Kind::Current | Kind::CurrentPd | Kind::Flow) { y.max(0.0).sqrt() } else { y }
     }
 }
 
@@ -586,6 +615,8 @@ struct Sample {
     dp: f64,
     out_voltage: f64,
     dc_bus: f64,
+    #[serde(default)]
+    flow: f64,
     /// The candidate inputs' values, by role or key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     x: BTreeMap<String, f64>,
@@ -673,6 +704,7 @@ impl Twin {
             dp: v("discharge") - v("suction"),
             out_voltage: v("out_voltage"),
             dc_bus: v("dc_bus"),
+            flow: v("flow"),
             x,
             recipe: self.learned.recipe.clone(),
         }))
@@ -786,7 +818,7 @@ impl Twin {
     /// Watched transmitters (pressures and trained inputs) that have read exactly the same value for
     /// FLAT_S of running, and three times longer than they ever did before moving again.
     fn stuck(&mut self, now: DateTime<Utc>) -> Vec<String> {
-        let mut watch: Vec<String> = ["discharge", "suction"].iter().filter(|r| self.live.latest.contains_key(**r)).map(|r| r.to_string()).collect();
+        let mut watch: Vec<String> = ["discharge", "suction", "flow"].iter().filter(|r| self.live.latest.contains_key(**r)).map(|r| r.to_string()).collect();
         for m in self.learned.models.values() {
             for e in &m.extra {
                 if !watch.contains(&e.input) {
@@ -811,6 +843,7 @@ impl Twin {
                 let key = match role.as_str() {
                     "discharge" => self.def.discharge.clone(),
                     "suction" => self.def.suction.clone(),
+                    "flow" => self.def.flow.clone(),
                     "level" => self.def.level.clone(),
                     "temperature" => self.def.temperature.clone(),
                     _ => Some(role.clone()),
@@ -1155,6 +1188,7 @@ impl Twin {
                 Kind::Dp | Kind::DpPd => s.dp = y,
                 Kind::Current | Kind::CurrentPd => s.current = y.max(0.0),
                 Kind::Bus => s.dc_bus = y,
+                Kind::Flow | Kind::FlowPd | Kind::FlowSpeed => s.flow = y.max(0.0),
             }
         }
         Some(s)
@@ -2076,6 +2110,44 @@ mod tests {
         // A real fault still holds: 20 % more load at the same weight.
         let (steady, holding) = batch(&mut t, &mut now, 1.2);
         assert!(holding * 2 > steady, "held only {holding} of {steady} ticks with 20 % more load");
+    }
+
+    #[test]
+    fn a_pump_that_leaks_inside_shows_in_its_flow() {
+        // A hydraulic power unit: a displacement pump at fixed speed, its pressure set by the load (a
+        // staircase every minute). Internal leakage costs flow at the same speed and pressure, and
+        // hardly any current: only the flow model can see it.
+        let mut d = def();
+        d.kind = TwinKind::DriveLoad;
+        d.suction = None;
+        d.flow = Some("d/q".into());
+        let mut t = Twin::new(d, None);
+        assert!(t.def.models().contains(&Kind::FlowPd));
+        let mut now = Utc::now();
+        let mut k = 0u64;
+        let mut run = |t: &mut Twin, now: &mut DateTime<Utc>, leak: f64, n: u64| -> u64 {
+            let mut held = 0;
+            for _ in 0..n {
+                let p = [150.0, 190.0, 145.0, 155.0, 165.0, 155.0][((k / 100) % 6) as usize];
+                let wob = (((k * 7919) % 13) as f64 - 6.0) * 0.002;
+                let q = (8.0 - 0.006 * p) * (1.0 - leak) + wob;
+                let i = 1.0 + 0.02 * p + wob;
+                for (role, v) in [("freq", 50.0), ("current", i), ("discharge", p + wob * 10.0), ("flow", q)] {
+                    t.live.latest.insert(role.to_string(), (v, *now));
+                }
+                t.tick(*now);
+                held += t.live.last["status"].as_str().unwrap_or("").starts_with("holding") as u64;
+                *now += chrono::TimeDelta::milliseconds(100);
+                k += 1;
+            }
+            held
+        };
+        run(&mut t, &mut now, 0.0, 30_000);
+        assert!(t.learned.baseline_at.is_some());
+        assert_eq!(run(&mut t, &mut now, 0.0, 6000), 0, "healthy: {}", t.live.last);
+        let held = run(&mut t, &mut now, 0.12, 6000);
+        assert!(held > 3000, "held {held} of 6000 ticks leaking 12 %: {}", t.live.last);
+        assert!(t.live.last["status"].as_str().unwrap().contains("flow"), "{}", t.live.last);
     }
 
     #[test]

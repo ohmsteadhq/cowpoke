@@ -100,7 +100,9 @@ pub struct TwinDef {
     /// How long the twin remembers, in hours of steady running. Default a week.
     #[serde(default = "d_half")]
     pub half_life_h: f64,
-    /// Seconds of steady running learned before the baseline is frozen. Default 10 minutes.
+    /// Seconds of steady running learned before the baseline is frozen, at least. Default 10 minutes.
+    /// The warm-up goes on until the operating points (speed and every input) have stopped
+    /// widening for half as long: a batch machine has to see a whole batch first.
     #[serde(default = "d_warm")]
     pub warmup_s: u64,
     /// Don't learn a sample whose residual is beyond this many standard deviations.
@@ -416,11 +418,11 @@ struct ModelState {
     extra: Vec<Extra>,
 }
 
-/// One trained input: a measurement, centred and scaled, alone or times speed or speed².
+/// One trained input: a measurement, centred and scaled, alone, times speed or speed², or squared.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Extra {
     input: String,
-    /// 0: x, 1: x·r, 2: x·r²
+    /// 0: x, 1: x·r, 2: x·r², 3: x² (a load that curves with it: viscosity with temperature)
     form: u8,
     mean: f64,
     scale: f64,
@@ -429,10 +431,10 @@ struct Extra {
 impl Extra {
     fn value(&self, s: &Sample) -> f64 {
         let x = (s.x.get(&self.input).copied().unwrap_or(self.mean) - self.mean) / self.scale;
-        x * s.r.powi(self.form as i32)
+        if self.form == 3 { x * x } else { x * s.r.powi(self.form as i32) }
     }
     fn label(&self) -> String {
-        format!("{}{}", self.input, ["", "·speed", "·speed²"][self.form.min(2) as usize])
+        format!("{}{}", self.input, ["", "·speed", "·speed²", "²"][self.form.min(3) as usize])
     }
 }
 
@@ -513,6 +515,44 @@ struct Learned {
     synth_learned: u64,
     #[serde(default)]
     rng: u64,
+    /// During a warm-up, per operating-point signal (speed, each input), the range learned so far.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    spread: BTreeMap<String, Spread>,
+}
+
+/// The range of one signal over a warm-up, and when (in samples learned of this recipe) it last widened.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Spread {
+    lo: f64,
+    hi: f64,
+    grew: u64,
+}
+
+impl Learned {
+    /// Note a learned sample's operating point. A signal widens its range when it goes past it by a
+    /// tenth of the range (or 1 % of its size): noise doesn't, a batch filling or a new speed does.
+    fn widen(&mut self, s: &Sample) {
+        let n = self.recipe_learned;
+        for (k, v) in std::iter::once(("speed", s.r)).chain(s.x.iter().map(|(k, v)| (k.as_str(), *v))) {
+            let e = self.spread.entry(k.to_string()).or_insert(Spread { lo: v, hi: v, grew: n });
+            let thr = (0.1 * (e.hi - e.lo)).max(0.01 * e.lo.abs().max(e.hi.abs())).max(1e-9);
+            if v > e.hi + thr {
+                e.hi = v;
+                e.grew = n;
+            } else if v < e.lo - thr {
+                e.lo = v;
+                e.grew = n;
+            }
+        }
+    }
+
+    /// The warm-up is done: `warmup_s` learned and the operating points steady for half that long
+    /// (or it has gone on WARMUP_CAP times as long: an input that drifts for ever).
+    fn warmed(&self, warmup_s: u64) -> bool {
+        let n = self.recipe_learned;
+        let grew = self.spread.values().map(|e| e.grew).max().unwrap_or(0);
+        n >= warmup_s && (n - grew >= warmup_s / 2 || n >= WARMUP_CAP * warmup_s)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -534,6 +574,8 @@ struct Stash {
 }
 
 const BUFFER_EVERY: u64 = 5;
+/// The longest a warm-up waits for the operating points to stop widening, in warm-ups.
+const WARMUP_CAP: u64 = 12;
 const BUFFER_MAX: usize = 6000;
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
@@ -691,6 +733,7 @@ impl Twin {
             }
         };
         l.recipe = Some(next);
+        l.spread.clear();
         for m in l.models.values_mut() {
             m.recent.clear();
             m.rough_avg = 1.0;
@@ -852,7 +895,7 @@ impl Twin {
         }
         let l = &mut self.learned;
         l.seen += 1;
-        let warm = l.recipe_learned < self.def.warmup_s;
+        let warm = l.baseline_at.is_none();
         let mut off: Vec<String> = zs
             .iter()
             .filter_map(|(k, z, t, r)| {
@@ -893,6 +936,9 @@ impl Twin {
             }
             l.learned += 1;
             l.recipe_learned += 1;
+            if warm {
+                l.widen(&s);
+            }
             self.rehearse();
             let l = &mut self.learned;
             if l.learned % BUFFER_EVERY == 0 {
@@ -901,7 +947,12 @@ impl Twin {
                     l.buffer.pop_front();
                 }
             }
-            if l.recipe_learned == self.def.warmup_s && l.baseline_at.is_none() {
+            if warm && l.warmed(self.def.warmup_s) {
+                // The warm-up has seen the machine's range: fit the inputs that explain it (a batch
+                // machine's load follows the batch) before judging anything against it.
+                self.retrain(now);
+                self.learned.spread.clear();
+                let l = &self.learned;
                 if l.prev_recipe.is_some() {
                     let r = l.recipe.clone().unwrap_or_default();
                     self.freeze_baseline(now, &format!("recipe {r}: first steady running learned"));
@@ -919,7 +970,7 @@ impl Twin {
     }
 
     /// Retrain the regressions from the accepted samples: try each candidate input (alone, × speed,
-    /// × speed²), keep the ones that cut the error on held-out data (the last 30 %, by time) by 5 % or
+    /// × speed², squared), keep the ones that cut the error on held-out data (the last 30 %, by time) by 5 % or
     /// more, up to three, and refit. A model whose inputs change gets a new baseline. Returns what
     /// happened per model.
     fn train(&mut self, now: DateTime<Utc>) -> Vec<Value> {
@@ -985,7 +1036,7 @@ impl Twin {
             while chosen.len() < 3 {
                 let mut step: Option<(f64, Extra)> = None;
                 for c in &candidates {
-                    for form in 0..3u8 {
+                    for form in 0..4u8 {
                         if chosen.iter().any(|e| &e.input == c && e.form == form) {
                             continue;
                         }
@@ -1022,17 +1073,19 @@ impl Twin {
                     m.var = best * best;
                     m.mse = Some(best * best);
                     m.trend = 0.0;
-                    if m.baseline.is_some() {
+                    let rebased = m.baseline.is_some();
+                    if rebased {
                         m.baseline = Some(m.rls.theta.clone());
                     }
                     r["changed"] = json!(true);
                     let note = format!(
-                        "Foreman retrained {}: inputs {} (error {:.3} → {:.3} {}); baseline reset",
+                        "Foreman retrained {}: inputs {} (error {:.3} → {:.3} {}){}",
                         k.label(),
                         if labels.is_empty() { "speed only".into() } else { labels.join(", ") },
                         current,
                         best,
-                        k.unit()
+                        k.unit(),
+                        if rebased { "; baseline reset" } else { "" }
                     );
                     self.version(now, &note);
                 }
@@ -1111,7 +1164,7 @@ impl Twin {
     fn rehearse(&mut self) {
         let Some(sy) = self.synth.clone() else { return };
         let Some(t) = &self.learned.teacher else { return };
-        if (!self.learned.recipe_blind && t.recipe != self.learned.recipe) || self.learned.recipe_learned < self.def.warmup_s {
+        if (!self.learned.recipe_blind && t.recipe != self.learned.recipe) || self.learned.baseline_at.is_none() {
             return;
         }
         self.learned.synth_credit += sy.share / (1.0 - sy.share);
@@ -1132,7 +1185,7 @@ impl Twin {
         let Some(sy) = &self.synth else { return };
         let l = &self.learned;
         let (Some(a), Some(b)) = (l.started_at, l.last_ts) else { return };
-        if ((b - a).num_seconds() as f64) < sy.after_days * 86400.0 || l.recipe_learned < self.def.warmup_s {
+        if ((b - a).num_seconds() as f64) < sy.after_days * 86400.0 || l.baseline_at.is_none() {
             return;
         }
         // A recipe still being compared with the last, or a run younger than recipe_days: not yet.
@@ -1197,7 +1250,7 @@ impl Twin {
                 (Some(r), false) => format!(", running recipe {r}"),
                 _ => String::new(),
             },
-            if self.learned.recipe_learned < self.def.warmup_s { ", still warming up: treat with care" } else { "" }
+            if self.learned.baseline_at.is_none() { ", still warming up: treat with care" } else { "" }
         );
         let status = n["status"].as_str().unwrap_or("no data");
         let Some(models) = n["models"].as_object() else {
@@ -1974,6 +2027,55 @@ mod tests {
         assert!(cur["inputs"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().starts_with("d/tt")), "{r:?}");
         assert!(cur["rmse_after"].as_f64().unwrap() < cur["rmse_before"].as_f64().unwrap() * 0.5, "{r:?}");
         assert!(t.learned.history.last().unwrap().note.contains("Foreman retrained"));
+    }
+
+    #[test]
+    fn a_batch_machine_warms_up_over_a_whole_batch_then_holds_only_on_a_fault() {
+        // A scraper at one speed whose load follows the batch weight: 300 kg → 1,500 kg over the
+        // first 24 min of each hour's batch, mixed to 50 min, then stopped. Ten minutes of the first
+        // charge isn't the machine: warmed up on that, it held on every full batch for ever.
+        let mut d = def();
+        d.kind = TwinKind::DriveLoad;
+        d.discharge = None;
+        d.suction = None;
+        d.warmup_s = 600;
+        d.inputs = vec!["d/wt".into()];
+        let mut t = Twin::new(d, None);
+        let mut now = Utc::now();
+        let mut k = 0u64;
+        let mut batch = |t: &mut Twin, now: &mut DateTime<Utc>, load_mul: f64| -> (u64, u64) {
+            let (mut steady, mut holding) = (0, 0);
+            for i in 0..36_000u64 {
+                let min = i as f64 / 600.0;
+                let f = if min < 50.0 { 30.0 } else { 0.0 };
+                let wt = 300.0 + 1200.0 * (min / 24.0).min(1.0) + (((k * 7919) % 13) as f64 - 6.0) * 0.5;
+                let torque = (0.2 + 0.5 * (wt / 1500.0) * (0.5 + f / 60.0)) * load_mul;
+                let i_a = if f > 0.0 { 7.0 * (0.33f64.powi(2) + (0.944 * torque).powi(2)).sqrt() + (((k * 31) % 7) as f64 - 3.0) * 0.003 } else { 0.0 };
+                for (role, v) in [("freq", f), ("current", i_a), ("d/wt", wt)] {
+                    t.live.latest.insert(role.to_string(), (v, *now));
+                }
+                t.tick(*now);
+                let st = t.live.last["status"].as_str().unwrap_or("");
+                if min > 1.0 && min < 50.0 && t.learned.baseline_at.is_some() {
+                    steady += 1;
+                    holding += st.starts_with("holding") as u64;
+                }
+                *now += chrono::TimeDelta::milliseconds(100);
+                k += 1;
+            }
+            (steady, holding)
+        };
+        batch(&mut t, &mut now, 1.0);
+        let at = t.learned.history.iter().find(|v| v.note.starts_with("commissioning")).expect("warmed up in the first batch");
+        assert!(at.learned_s > 1500, "warm-up ended at {} s learned, before the batch was full", at.learned_s);
+        assert!(!t.learned.models["current"].extra.is_empty(), "warm-up ends with the weight trained in");
+        for _ in 0..3 {
+            let (steady, holding) = batch(&mut t, &mut now, 1.0);
+            assert!(holding * 100 < steady, "held {holding} of {steady} ticks of a normal batch: {}", t.live.last);
+        }
+        // A real fault still holds: 20 % more load at the same weight.
+        let (steady, holding) = batch(&mut t, &mut now, 1.2);
+        assert!(holding * 2 > steady, "held only {holding} of {steady} ticks with 20 % more load");
     }
 
     #[test]

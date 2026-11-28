@@ -211,13 +211,25 @@ PLANTS = {
     "lobe": {"slipHealthy": (0.6e-9, 1.8e-9), "pipeLength": (30, 120), "pipeDiameter": (0.05, 0.08),
              "exchangerZeta": (20, 60), "sinkP": (1.2e5, 2.5e5)},
 }
+# Severity ranges run from barely there to severe, so the bench finds where catches start to fail.
+# (The first 40 plants, seeds 1000-1039, drew from narrower, harsher ranges: see the README.)
 FAULTS = {
-    "centrifugal": [("impeller wear", "wear", (0.03, 0.15), False), ("bearing drag", "drag", (0.03, 0.2), True),
-                    ("valve throttled", "valveOpen", (0.4, 0.85), True), ("tank drawdown", "suctionDrop", (0.3, 0.9), True),
-                    ("strainer clog", "strainerClog", (5, 20), True), ("supply sag", "sagDepth", (0.1, 0.25), True)],
-    "lobe": [("lobe wear", "lobeWear", (1.3, 3.0), False), ("blockage", "valveOpen", (0.4, 0.85), True),
-             ("supply sag", "sagDepth", (0.1, 0.25), True)],
+    "centrifugal": [("impeller wear", "wear", (0.005, 0.12), False), ("bearing drag", "drag", (0.005, 0.15), True),
+                    ("valve throttled", "valveOpen", (0.6, 0.98), True), ("tank drawdown", "suctionDrop", (0.05, 0.9), True),
+                    ("strainer clog", "strainerClog", (1.5, 20), True), ("supply sag", "sagDepth", (0.02, 0.25), True)],
+    "lobe": [("lobe wear", "lobeWear", (1.03, 2.5), False), ("blockage", "valveOpen", (0.6, 0.98), True),
+             ("supply sag", "sagDepth", (0.02, 0.25), True)],
 }
+
+
+def mildness(fault, value):
+    """0 = the mildest end of the fault's range, 1 = the harshest (valve openings run the other way)."""
+    for faults in FAULTS.values():
+        for label, param, (lo, hi), _ in faults:
+            if label == fault:
+                x = (value - lo) / (hi - lo)
+                return 1 - x if param == "valveOpen" else x
+    return None
 
 
 def column(name, var):
@@ -266,7 +278,7 @@ def random_bench(n, seed0):
             if timed:
                 onset = round(rnd.uniform(15, 45) * 60)
                 if param == "sagDepth":
-                    test.update(tSag=onset, sagLength=round(rnd.uniform(5, 30), 1))
+                    test.update(tSag=onset, sagLength=round(rnd.uniform(1, 30), 1))
                 else:
                     test["tFault"] = onset
         name = f"r{seed}_test"
@@ -304,8 +316,16 @@ def random_bench(n, seed0):
         d = sorted(r["delay_min"] for r in rs if r["caught"])
         lines.append(f"  {f:16} {sum(r['caught'] for r in rs)} of {len(rs)} caught" + (f", median {d[len(d) // 2]:.1f} min" if d else "")
                      + "".join(f"; missed {r['param']}={r['severity']}" for r in rs if not r["caught"]))
+    lines += ["", "by severity (thirds of each fault's range, mildest first): caught / drawn, median time to hold"]
+    for f, rs in sorted(by.items()):
+        cells = []
+        for b in range(3):
+            sub = [r for r in rs if min(2, int(mildness(f, r["severity"]) * 3)) == b]
+            d = sorted(r["delay_min"] for r in sub if r["caught"])
+            cells.append(f"{sum(r['caught'] for r in sub)}/{len(sub)}" + (f" {d[len(d) // 2]:.1f} min" if d else ""))
+        lines.append(f"  {f:16} " + " | ".join(f"{c:16}" for c in cells))
     text = "\n".join(lines)
-    print("\n".join(lines[-len(by) - 2:]))
+    print("\n".join(lines[-2 * len(by) - 4:]))
     with open(os.path.join(OUT, "random-report.txt"), "w") as fh:
         fh.write(text + "\n")
 

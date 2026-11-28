@@ -104,7 +104,7 @@ learns from three healthy hours (each with its own speed profile), then gets a t
 test hour in five is healthy. The rest get one fault at a random severity, from the start or from a
 random minute between 15 and 45. ~42 s a plant.
 
-**40 plants (seeds 1000–1039): 33 of 33 faults caught, and no false holds.** That covers 7 healthy test
+**40 plants (seeds 1000–1039, harsher severities than now): 33 of 33 faults caught, and no false holds.** That covers 7 healthy test
 hours, the hours before each fault, and 120 training hours: not one hold.
 
 | Fault | Severities drawn | Caught | Median time to hold |
@@ -123,6 +123,33 @@ going on: no product changes, no neighbours, no slow drifts. The severity ranges
 where the twins struggle (the smallest drawn wear, 4.8 %, took 25 min). Some faults came up only once
 in 40 draws. Next would be wider and milder severities, many more seeds, and plants with the process
 variation the buttercream bench has.
+
+### Milder faults: where catches stop (100 plants, seeds 2000–2099)
+
+The severity ranges now run from barely there to severe (wear 0.5–12 %, bearing drag 0.005–0.15
+N·m/(rad/s), valves to 60–98 % open, tank drawdown 0.05–0.9 bar, strainer 1.5–20×, sags 2–25 % for
+1–30 s, lobe slip ×1.03–2.5). `out/random-report.txt` adds a catch rate per third of each range.
+
+**56 of 79 faults caught. No false holds:** none in 21 healthy test hours, none before any fault's
+onset, and one 0.1 s hold tick in 300 training hours. Every miss is at the mild end, and each fault has
+a clear edge:
+
+| Fault | Missed at | Caught from | Notes |
+|---|---|---|---|
+| supply sag | 7.6 % and less (bus −10 V or less) | 8.9 % (bus −13 V) | 20 of 26. A drive's supply is good to ±10 %, so the edge is about right |
+| bearing drag | 0.041 N·m/(rad/s) and less | 0.073 (6.6 min), 0.084 and up (~1 min) | 6 of 11. 0.04 at ~150 rad/s is ~6 N·m, a few percent of the pump's torque: under the 4 % floor |
+| valve throttled (centrifugal) | 89 % open and more | 83 % (1.9 min), 66 % and less at once | 3 of 8. The last 10 % of a valve's travel barely moves a centrifugal pump |
+| blockage (lobe) | 92 % open and more | 90 % (27 min), 75 % and less within a minute | 11 of 13. A displacement pump's pressure shows a restriction sooner |
+| lobe wear | slip ×1.14 | ×1.49 (1.6 min) | 12 of 13 |
+| impeller wear | 3.2 % | 6.3 % (2.6 min) | 2 of 3. Again the 4 % floor |
+| tank drawdown | 0.14 bar | 0.6 bar (6.8 min) | 2 of 3. The miss never starved the pump: its suction-head margin stayed +6 m |
+| strainer clog | 3.6× and 5.2× | none drawn worse | 0 of 2. Neither starved the pump (margins stayed +0.4 and +2.3 m) |
+
+So the twins catch what changes the machine by more than about 4 % within a minute or two, and miss
+what changes it less. Some "misses" weren't faults at all: the three suction faults that were missed
+left the pump with suction head to spare, so it was healthy. The 4 % floor is a choice (product and
+weather move a real plant that much). On a skid as clean as these, a lower floor would catch the
+mild end too, at the cost of false holds on a real plant (`../plant/`).
 
 ## Watch a skid live
 

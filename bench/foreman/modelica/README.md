@@ -7,13 +7,23 @@ not from formulas written for the bench, and faults change the plant, not the si
 Every skid in `CowpokeSkids.mo` is driven the same way (`VfdMotor`): a speed table into a V/Hz inverter
 (`Machines.Utilities.VfController` and a three-phase `SignalVoltage`), the library's squirrel-cage
 induction motor (`IM_SquirrelCage`, its 18.5 kW test machine), and quasi-RMS current and voltage, as a
-drive reports them. The skids:
+drive reports them. The drive has a DC bus too: the rectified supply, drooping ~3 % at full load,
+smoothed by the bus capacitors. The inverter can't put out more than the bus allows (line RMS ≈
+Vdc/√2), so in a supply sag a fast motor loses flux and draws more current. Any skid can take a sag
+(`sagDepth`, `sagLength`, `tSag`). The skids:
 
 | Skid | Pump | System | Faults |
 |---|---|---|---|
-| `CentrifugalSkid` | centrifugal (`Fluid.Machines.Pump`, quadratic head curve, affinity laws) | pipe, throttle valve, tank at 2 bar | impeller wear, bearing drag, valve throttled in |
+| `CentrifugalSkid` | centrifugal (`Fluid.Machines.Pump`, quadratic head curve, affinity laws) | suction tank and strainer; pipe, throttle valve, tank at 2 bar | impeller wear, bearing drag, valve throttled in, the suction tank drawing down, the strainer clogging (both end in cavitation) |
 | `LobeSkid` | lobe (`PDPump`) through a 4:1 gearbox | pipe, heat exchanger, valve | lobe wear (slip ×1.5, ×2.5), a blockage downstream |
 | `HydraulicUnit` | gear pump (`PDPump`) at a fixed 50 Hz | relief valve at ~186 bar; a load valve stepping every minute, shut for 9 s of it | internal leakage (slip ×2, ×3) |
+
+Cavitation: the pump needs a net positive suction head (NPSHr, 3 m + 4 m × (flow/nominal)²). When
+the head available at its inlet (suction pressure less water's vapour pressure) falls below that,
+collapsing bubbles cost head in proportion to the shortfall. They cost it raggedly: a sum of
+incommensurate sines, so the solver sees no events. `Loss` (a pressure drop set from outside) puts
+that lost head after the impeller, where the discharge transmitter reads. The strainer is another
+`Loss`, about 0.05 bar clean.
 
 `PDPump` is written here (the library has no rotary displacement pump): flow = displacement × speed −
 slip × ΔP, and shaft torque = displacement × ΔP / 2π over a mechanical efficiency. Wear and internal
@@ -25,7 +35,7 @@ twin.
 docker run -d --name cp-om -v "$REPO":/src -w /src/bench/foreman/modelica openmodelica/openmodelica:v1.27.1-minimal sleep infinity
 docker exec cp-om sh -c 'echo "installPackage(Modelica, \"4.0.0\");" > /tmp/i.mos && omc /tmp/i.mos'   # installs MSL 4.1
 # and a rust:1.93-bookworm container `cp-batch` with cowpoke built (see ../plant/README.md)
-python3 skids.py [centrifugal|lobe|hydraulic ...]   # on the host → out/report.txt (all three: ~8 min)
+python3 skids.py [centrifugal|lobe|hydraulic ...]   # on the host → out/report.txt (all three: ~11 min)
 ```
 
 Each skid's twins learn from three healthy hours (varying speeds, except the fixed-speed hydraulic
@@ -35,23 +45,30 @@ converter adds transmitter noise (pressures ±0.005 bar, or ±0.3 bar at hydraul
 and flow ±0.4 %). Modelica's values are exact, and an ideal tank's suction pressure never moves in its
 last digit. Without noise, Foreman correctly called that a stuck transmitter 10 minutes into every run.
 
-## Results (2026-11-28, Foreman with the flow model)
+## Results (2026-11-28, Foreman with the flow model; DC bus on every drive)
 
 No false holds anywhere: in 9 healthy training hours and 4 healthy control hours (5 twins), not one.
+Adding the DC bus (and a bus model on each twin) moved the earlier results a little: 5 % wear now holds 12 % of the time (was 7 %), and weak leakage is caught at 3.1 min (was 4.1).
 
 | Skid | Fault | First hold | Share of steady time held |
 |---|---|---|---|
-| centrifugal | impeller wear 10 % | 1.2 min: ΔP and current creeping low | 89 % |
-| | impeller wear 5 % | 5.7 min: current creeping low | 7 % |
-| | bearing drag 0.15 N·m/(rad/s), from 30 min | at once: current +4.1σ | 49 % (all of the fault) |
-| | bearing drag 0.05, from 30 min | 11.4 min: current creeping up | 27 % |
-| | valve throttled to 50 %, from 30 min | at once: flow −9.8σ, ΔP +4.1σ | 50 % (all of the fault) |
+| centrifugal | impeller wear 10 % | 1.3 min: ΔP and current creeping low | 89 % |
+| | impeller wear 5 % | 5.6 min: current creeping low | 12 % |
+| | bearing drag 0.15 N·m/(rad/s), from 30 min | at once: current +4.0σ | 49 % (all of the fault) |
+| | bearing drag 0.05, from 30 min | 11.3 min: current creeping up | 29 % |
+| | valve throttled to 50 %, from 30 min | at once: flow −9.8σ, ΔP +4.0σ | 50 % (all of the fault) |
+| | suction tank drawing down 0.75 bar over 10 min, from 30 min | 5.5 min (as NPSH runs out): flow −9.3σ, current creeping low | 41 % |
+| | suction strainer clogging to 12× over 10 min, from 30 min | 8.1 min: flow −4.2σ, current creeping low | 12.5 % |
+| | supply sag 25 % for 0.5 s, at 30 min | a blip, DC bus −15.7σ; no hold | 0 % |
+| | supply sag 15 % for 20 s, at 30 min | at once: DC bus −11.2σ | 3 % (the 20 s) |
 | lobe | lobes worn (slip ×2.5) | 1.0 min: ΔP creeping low | 89 % |
-| | lobes wearing (slip ×1.5) | 5.4 min: ΔP creeping low | 76 % |
+| | lobes wearing (slip ×1.5) | 5.5 min: ΔP creeping low | 75 % |
 | | blockage (valve to 60 %), from 30 min | at once: ΔP +8.6σ | 50 % (all of the fault) |
+| | supply sag 25 % for 0.5 s | a blip, DC bus −15.9σ; no hold | 0 % |
 | hydraulic, meter at the pump | severe leakage (−7 % of flow) | 2.0 min: flow creeping low | 97 % |
-| | weak leakage (−3.8 %) | 4.1 min: flow creeping low | 1.6 % |
+| | weak leakage (−3.8 %) | 3.1 min: flow creeping low | 1.9 % |
 | hydraulic, meter behind the relief tee | severe / weak leakage | not caught | 0 % |
+| hydraulic, both twins | supply sag 25 % for 0.5 s | a blip, DC bus −16.2σ; no hold | 0 % |
 
 - **Where the flow meter sits decides whether leakage can be seen.** With the meter at the pump,
   severe leakage held almost all hour. Behind the relief tee, the same twin's flow model can't fit the
@@ -59,6 +76,12 @@ No false holds anywhere: in 9 healthy training hours and 4 healthy control hours
   against 0.11 at the pump, and a 1–2 l/min leak hides inside that. That's the UCI rig's situation
   (`../hydraulic/README.md`): there, the twin warmed up on cleaner cycles and held every minute instead.
   Either way, a flow meter behind a relief or bypass can't tell a pump's leakage apart.
+- **A short sag is a blip, not a fault.** Half a second on the bus shows as one −16σ sample and no
+  hold: the machine is fine, and on a plant Foreman groups such blips on several drives into one
+  `supply` event (`../plant/`). A 20 s brownout holds for as long as it lasts.
+- **Cavitation shows before it's loud.** The drawdown held 5.5 min into a 10-minute fall in suction
+  pressure, about when the NPSH margin went negative, on the flow first. The clogging strainer starves
+  the pump the same way, more slowly.
 - **3–5 % is the edge.** Weak leakage (−3.8 %) and 5 % impeller wear sit at the twins' 4 % floor (a
   motor's load and a pump's pressure move a few percent with product and weather). They're caught, but
   hold only part of the time.
@@ -94,7 +117,6 @@ First try (2026-11-28): P-1 learned live at z ≈ 0, then held within a minute o
 
 ## Next
 
-- Cavitation (NPSH with a falling suction tank), a clogged suction strainer, supply sags (the ideal
-  inverter here has no DC bus), a conveyor and a fan.
+- A conveyor and a fan.
 - Randomise plant sizes and run many seeds, like `../process/pump_sim.py --dataset`, for the year-long
   benches and for the foreman's training data.

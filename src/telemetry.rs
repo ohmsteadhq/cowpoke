@@ -5,7 +5,8 @@
 //! data folder), the version, the OS and CPU, whether it runs in a container, and how many
 //! services of each protocol and mode it has. Never names, addresses, tags, values or users.
 //!
-//! Off with `COWPOKE_TELEMETRY=off` (or `0`, `false`, `no`) or `DO_NOT_TRACK=1`.
+//! Off unless `COWPOKE_TELEMETRY=on` (or `1`, `true`, `yes`). `DO_NOT_TRACK=1` keeps it off
+//! even then.
 //! A failed send is logged at debug level and otherwise ignored.
 
 use std::collections::BTreeMap;
@@ -40,7 +41,11 @@ pub fn enabled() -> bool {
 }
 
 fn enabled_from(telemetry: Option<&str>, do_not_track: Option<&str>) -> bool {
-    !(telemetry.is_some_and(is_off) || do_not_track.is_some_and(|v| !v.trim().is_empty() && !is_off(v)))
+    telemetry.is_some_and(is_on) && !do_not_track.is_some_and(|v| !v.trim().is_empty() && !is_off(v))
+}
+
+fn is_on(v: &str) -> bool {
+    matches!(v.trim().to_ascii_lowercase().as_str(), "on" | "1" | "true" | "yes")
 }
 
 fn is_off(v: &str) -> bool {
@@ -87,13 +92,13 @@ fn enum_name<T: Serialize>(v: &T) -> String {
 /// Ping now and then daily, until the process ends. `config` is read fresh each time.
 pub fn spawn(data_dir: &Path, role: &'static str, config: impl Fn() -> Option<Config> + Send + 'static) {
     if !enabled() {
-        tracing::info!("anonymous usage ping is off");
+        tracing::debug!("anonymous usage ping is off (COWPOKE_TELEMETRY=on sends it)");
         return;
     }
     let url = std::env::var("COWPOKE_TELEMETRY_URL").unwrap_or_else(|_| DEFAULT_URL.into());
     tracing::info!(
         "sending an anonymous usage ping (version, OS, service counts) to {url} once a day; \
-         set COWPOKE_TELEMETRY=off to stop it"
+         unset COWPOKE_TELEMETRY to stop it"
     );
     let id = install_id(data_dir);
     tokio::spawn(async move {
@@ -122,16 +127,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opt_out() {
-        assert!(enabled_from(None, None));
-        assert!(enabled_from(Some("on"), None));
-        assert!(enabled_from(None, Some("0")));
-        assert!(enabled_from(None, Some("")));
+    fn opt_in() {
+        assert!(!enabled_from(None, None));
+        assert!(!enabled_from(Some(""), None));
+        assert!(!enabled_from(Some("maybe"), None));
         for v in ["off", "OFF", "0", "false", "no", " off "] {
             assert!(!enabled_from(Some(v), None), "{v}");
         }
-        assert!(!enabled_from(None, Some("1")));
+        for v in ["on", "ON", "1", "true", "yes", " on "] {
+            assert!(enabled_from(Some(v), None), "{v}");
+            assert!(enabled_from(Some(v), Some("0")), "{v}");
+            assert!(enabled_from(Some(v), Some("")), "{v}");
+        }
+        assert!(!enabled_from(Some("on"), Some("1")));
         assert!(!enabled_from(Some("on"), Some("true")));
+        assert!(!enabled_from(None, Some("1")));
     }
 
     #[test]

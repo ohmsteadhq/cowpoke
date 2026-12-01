@@ -62,7 +62,7 @@ For something closer to a real plant, `examples/plant.yaml` has four machines on
 | `COWPOKE_SOURCE_URL` | | Where this copy's source code is, shown under Settings > About and at `GET /api/about`. Optional. |
 | `COWPOKE_HUB` | | Agent only: the hub's URL (`https://…`) |
 | `COWPOKE_AGENT_TOKEN` | | Agent only: the token the hub showed when the agent was created |
-| `COWPOKE_TELEMETRY` | on | `off` stops the anonymous daily usage ping. `DO_NOT_TRACK=1` does too. See [Usage ping](#usage-ping). |
+| `COWPOKE_TELEMETRY` | off | `on` sends an anonymous daily usage ping. `DO_NOT_TRACK=1` keeps it off. See [Usage ping](#usage-ping). |
 | `COWPOKE_TELEMETRY_URL` | `https://telemetry.ohmstead.io/v1/cowpoke` | Where the usage ping goes |
 
 The web UI has no HTTPS of its own. Off a trusted network, put it behind a reverse proxy (Caddy, Traefik, nginx) that terminates TLS.
@@ -530,7 +530,7 @@ These aren't built yet:
 
 ## Usage ping
 
-A hub or agent sends Ohmstead one small, anonymous JSON document a minute after it starts, then once a day, so we can tell how many copies of Cowpoke are running and which protocols they use. It holds:
+Cowpoke sends nothing unless you ask it to. With `COWPOKE_TELEMETRY=on`, a hub or agent sends Ohmstead one small, anonymous JSON document a minute after it starts, then once a day, so we can tell how many copies of Cowpoke are running and which protocols they use. It holds:
 
 - a random install id, kept in `telemetry_id` in the data folder (delete the file for a new one)
 - Cowpoke's version, `hub` or `agent`, the OS and CPU architecture, and whether it runs in a container
@@ -538,7 +538,7 @@ A hub or agent sends Ohmstead one small, anonymous JSON document a minute after 
 
 It never holds service names or ids, addresses, tags, values, users or anything from your devices. Cowpoke logs the ping's destination at start. A failed send is ignored, so air-gapped sites lose nothing.
 
-To turn it off, set `COWPOKE_TELEMETRY=off` or `DO_NOT_TRACK=1`.
+It is off by default. `DO_NOT_TRACK=1` keeps it off even when `COWPOKE_TELEMETRY=on`.
 
 ## License
 

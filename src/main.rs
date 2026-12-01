@@ -52,7 +52,7 @@ Usage:
   cowpoke twins reset <name>            forget what a twin learned: a new normal after a recipe change or a repair
 
 Hub settings (environment): COWPOKE_DATA, COWPOKE_CONFIG, COWPOKE_BIND, COWPOKE_ADMIN_PASSWORD, COWPOKE_LOG,
-  COWPOKE_TELEMETRY (off to stop the anonymous daily usage ping)
+  COWPOKE_TELEMETRY (on to send an anonymous daily usage ping; off by default)
   Two hubs (active + standby): COWPOKE_PEER (the other hub's URL), COWPOKE_CLUSTER_KEY, COWPOKE_NODE, COWPOKE_FAILOVER_S
 Agent settings (environment): COWPOKE_HUB (the hub's URL, or several separated by commas), COWPOKE_AGENT_TOKEN
   (an agent's or a pool's token), COWPOKE_NODE (a pool worker's name; default: the hostname), COWPOKE_DATA, COWPOKE_LOG";

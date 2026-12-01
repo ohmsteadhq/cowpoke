@@ -355,7 +355,7 @@ The code is laid out like this:
 - `src/services/`: one file per protocol, each with `server` and `client` modes.
 - `src/manager.rs`: starts and supervises services, restarts them with backoff, and routes writes.
 - `src/web.rs`: the REST API.
-- `ui/`: the web UI, plain JS, embedded with `include_str!`.
+- `ui/`: the web UI, plain JS, embedded with `include_str!` (fonts in `ui/fonts` with `include_bytes!`).
 
 The UI follows the Ohmstead design language (`ohmstead/design/DESIGN.md`).
 

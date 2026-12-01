@@ -419,7 +419,7 @@ async function boardPage(id, editing) {
     const bn = document.getElementById("bname");
     bn.onchange = () => { board.name = bn.value; save(); };
     document.getElementById("delboard").onclick = async () => {
-      if (!confirm(`Delete the board ${board.name || board.id}? Its widgets go with it; tags and history stay.`)) return;
+      if (!(await askConfirm(`Delete the board ${board.name || board.id}? Its widgets go with it; tags and history stay.`))) return;
       try { await api("DELETE", `/api/dashboards/${encodeURIComponent(id)}`); location.hash = "#/boards"; } catch (e) { flash(m, e.message); }
     };
   }
@@ -758,7 +758,7 @@ async function defsTab(body, m) {
     body.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => alarmForm(P.alarms.find((a) => a.id === b.dataset.edit))));
     body.querySelector("#imp").onchange = async (ev) => {
       const file = ev.target.files[0];
-      if (!file || !confirm(`Replace every alarm and hook with the ones in ${file.name}?`)) return;
+      if (!file || !(await askConfirm(`Replace every alarm and hook with the ones in ${file.name}?`))) return;
       try { await api("PUT", "/api/alarms/config", await file.text(), "yaml"); await refreshAlarms(); draw(); flash(m, "Imported.", "ok"); }
       catch (e) { flash(m, e.message); }
     };
@@ -802,7 +802,7 @@ async function defsTab(body, m) {
       const am = box.querySelector("#am");
       const del = box.querySelector("#adel");
       if (del) del.onclick = async () => {
-        if (!confirm(`Delete the alarm ${a.name || a.id}?`)) return;
+        if (!(await askConfirm(`Delete the alarm ${a.name || a.id}?`))) return;
         try { await api("DELETE", `/api/alarms/${encodeURIComponent(a.id)}`); await refreshAlarms(); close(); } catch (e) { flash(am, e.message); }
       };
       f.onsubmit = async (ev) => {
@@ -929,7 +929,7 @@ async function hooksTab(body, m) {
       };
       const del = box.querySelector("#hdel");
       if (del) del.onclick = async () => {
-        if (!confirm(`Delete the hook ${h.name || h.id}?`)) return;
+        if (!(await askConfirm(`Delete the hook ${h.name || h.id}?`))) return;
         try { await api("DELETE", `/api/hooks/${encodeURIComponent(h.id)}`); load(); } catch (e) { flash(hm, e.message); }
       };
       f.onsubmit = async (ev) => {

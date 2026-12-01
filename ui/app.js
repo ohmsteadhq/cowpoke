@@ -58,7 +58,55 @@ function status(st) {
 }
 
 function flash(el, text, kind = "err") {
+  // Good news ("Saved.") goes to a toast; errors and warnings stay next to what they're about.
+  if (text && kind === "ok") { el.innerHTML = ""; toast(text); return; }
   el.innerHTML = text ? `<div class="msg ${kind}">${esc(text)}</div>` : "";
+}
+
+/// A short note in the corner that goes away on its own.
+function toast(text, kind = "ok") {
+  let box = document.getElementById("toasts");
+  if (!box) { box = document.createElement("div"); box.id = "toasts"; box.className = "toasts"; box.setAttribute("role", "status"); document.body.appendChild(box); }
+  const t = document.createElement("div");
+  t.className = `toast ${kind}`;
+  t.textContent = text;
+  box.appendChild(t);
+  setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 300); }, 3200);
+}
+
+// In-app replacement for window.confirm(): the browser's own box ignores the theme and font.
+// The first word names the action on the button and the title; destructive ones draw it red.
+const ASK_VERBS = ["Delete", "Remove", "Replace", "Make"];
+const ASK_DANGER = new Set(["Delete", "Remove", "Replace"]);
+
+/// Ask a yes/no question in a themed dialog. Resolves true on OK, false on Cancel, Escape or a click outside.
+function askConfirm(message) {
+  return new Promise((resolve) => {
+    const first = (message.match(/^[A-Z][a-z]+/) || [""])[0];
+    const verb = ASK_VERBS.includes(first) ? first : null;
+    const label = verb && verb !== "Make" ? verb : "OK";
+    const back = document.createElement("div");
+    back.className = "ask-back";
+    back.innerHTML = `<form class="ask" role="alertdialog" aria-modal="true" aria-labelledby="ask-t" aria-describedby="ask-m">
+      <h3 id="ask-t">${esc(label === "OK" ? "Confirm" : label)}</h3>
+      <p id="ask-m">${esc(message)}</p>
+      <div class="row"><button type="button" data-no>Cancel</button><button type="submit" class="${verb && ASK_DANGER.has(verb) ? "danger" : "primary"}">${esc(label)}</button></div>
+    </form>`;
+    const before = document.activeElement;
+    const done = (ok) => {
+      document.removeEventListener("keydown", onKey, true);
+      back.remove();
+      if (before && before.focus) before.focus();
+      resolve(ok);
+    };
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); done(false); } };
+    document.addEventListener("keydown", onKey, true);
+    back.onclick = (e) => { if (e.target === back) done(false); };
+    back.querySelector("[data-no]").onclick = () => done(false);
+    back.querySelector("form").onsubmit = (e) => { e.preventDefault(); done(true); };
+    document.body.appendChild(back);
+    back.querySelector("[type=submit]").focus();
+  });
 }
 
 function clearPage() {
@@ -78,17 +126,10 @@ function shell(current, inner) {
       <a class="brand" href="#/"><span class="word">COWPOKE</span><span class="by">by Ohmstead</span></a>
       <nav>${links.map(([h, l, k]) => `<a href="${h}" class="${k === current ? "current" : ""}">${l}</a>`).join("")}</nav>
       <div class="who"><a id="insight-pill" class="alarm-pill" href="#/insights" hidden></a><a id="alarm-pill" class="alarm-pill" href="#/alarms/active" hidden></a><span class="name">${esc(S.me.username)} · ${esc(S.me.role)}</span>
-        <button class="small" id="theme" title="Switch light and dark">Theme</button>
         <button class="small" id="logout">Sign out</button></div>
     </header>
     <main>${inner}</main>`;
   document.getElementById("logout").onclick = async () => { await api("POST", "/api/logout").catch(() => {}); S.me = null; route(); };
-  document.getElementById("theme").onclick = () => {
-    const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    document.documentElement.dataset.theme = t;
-    try { localStorage.setItem("cowpoke-theme", t); } catch (e) {}
-    if (S.page && S.page.redraw) S.page.redraw();
-  };
 }
 
 // ---------------------------------------------------------------- live events
@@ -491,7 +532,7 @@ async function servicePage(id, tab = "tags") {
   }
   if (can("admin")) {
     document.getElementById("del").onclick = async () => {
-      if (!confirm(`Delete ${svc.name}? Its definition is removed from cowpoke.yaml. History files stay on disk.`)) return;
+      if (!(await askConfirm(`Delete ${svc.name}? Its definition is removed from cowpoke.yaml. History files stay on disk.`))) return;
       await api("DELETE", `/api/services/${id}`).catch((e) => flash(m, e.message));
       location.hash = "#/";
     };
@@ -829,13 +870,13 @@ async function agentsPage() {
     }));
     list.querySelectorAll("[data-rotate]").forEach((b) => (b.onclick = async () => {
       const id = b.closest("[data-id]").dataset.id;
-      if (!confirm(`Make a new token for ${id}? The agent disconnects until it's restarted with the new token.`)) return;
+      if (!(await askConfirm(`Make a new token for ${id}? The agent disconnects until it's restarted with the new token.`))) return;
       try { const r = await api("POST", `/api/agents/${encodeURIComponent(id)}/token`); showToken(r.id, r.token, r.pool); load(); }
       catch (e) { flash(m, e.message); }
     }));
     list.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
       const id = b.closest("[data-id]").dataset.id;
-      if (!confirm(`Delete agent ${id}? It disconnects and its token stops working.`)) return;
+      if (!(await askConfirm(`Delete agent ${id}? It disconnects and its token stops working.`))) return;
       try { await api("DELETE", `/api/agents/${encodeURIComponent(id)}`); flash(m, ""); load(); }
       catch (e) { flash(m, e.message); }
     }));
@@ -889,7 +930,7 @@ async function usersPage() {
         catch (e) { flash(m, e.message); }
       };
       tr.querySelector("[data-del]").onclick = async () => {
-        if (!confirm(`Delete ${u}?`)) return;
+        if (!(await askConfirm(`Delete ${u}?`))) return;
         try { await api("DELETE", `/api/users/${encodeURIComponent(u)}`); load(); } catch (e) { flash(m, e.message); }
       };
     });
@@ -915,6 +956,8 @@ function roleRadios(name, current) {
 async function settingsPage() {
   clearPage();
   shell("settings", `<h1>Settings</h1><div id="m"></div>
+    <h2>Appearance</h2>
+    <div class="panel pad" id="look"></div>
     <h2>Your password</h2>
     <form class="panel pad row" id="pw">
       <label>New password <input name="p" type="password" minlength="8" autocomplete="new-password" required></label>
@@ -925,7 +968,7 @@ async function settingsPage() {
     <div class="panel pad">
       <p class="muted">Every service lives in <span class="mono">cowpoke.yaml</span>. Download it to back it up or move it to another Cowpoke; importing replaces all services.</p>
       <div class="row"><a class="btn" href="/api/config" download="cowpoke.yaml">Download cowpoke.yaml</a>
-      <label class="btn">Import… <input type="file" id="imp" accept=".yaml,.yml" hidden></label></div>
+      <label class="btn">Import…<input type="file" id="imp" accept=".yaml,.yml" hidden></label></div>
     </div>` : ""}
     <h2>About</h2>
     <div class="panel pad" id="about"><p class="muted">Cowpoke by Ohmstead. Open source under the MIT License.</p></div>`);
@@ -935,6 +978,7 @@ async function settingsPage() {
       : can("admin") ? `Set <span class="mono">COWPOKE_SOURCE_URL</span> to link this copy's source code here.` : "";
     document.getElementById("about").innerHTML = `<p class="muted">Cowpoke ${esc(a.version)} by Ohmstead. Open source under the MIT License. ${src}</p>`;
   }).catch(() => {});
+  drawAppearance(document.getElementById("look"));
   const m = document.getElementById("m");
   const f = document.getElementById("pw");
   f.onsubmit = async (ev) => {
@@ -945,11 +989,46 @@ async function settingsPage() {
   const imp = document.getElementById("imp");
   if (imp) imp.onchange = async () => {
     const file = imp.files[0];
-    if (!file || !confirm(`Replace every service with the ones in ${file.name}?`)) return;
+    if (!file || !(await askConfirm(`Replace every service with the ones in ${file.name}?`))) return;
     try { await api("PUT", "/api/config", await file.text(), "yaml"); flash(m, "Imported.", "ok"); }
     catch (e) { flash(m, e.message); }
   };
 }
+
+/// Theme and font pickers (theme.js holds the lists). Radio rows, not a native <select>.
+function drawAppearance(box) {
+  const theme = currentTheme(), font = currentFont();
+  const tui = THEMES[theme].tui;
+  box.innerHTML = `
+    <span class="pn-lbl">Theme</span>
+    <div class="pick-list" role="radiogroup" aria-label="Theme">${Object.entries(THEMES).map(([k, t]) => `
+      <button type="button" class="pick-opt ${k === theme ? "on" : ""}" role="radio" aria-checked="${k === theme}" data-theme-pick="${k}">
+        <span>${k === theme ? "(•)" : "( )"} ${esc(t.label)}</span>
+        <span class="swatch" aria-hidden="true">${t.sw.map((c) => `<i style="background:${c}"></i>`).join("")}</span>
+      </button>`).join("")}
+    </div>
+    <span class="pn-lbl" style="margin-top:16px">Font</span>
+    <div class="pick-list" role="radiogroup" aria-label="Font">${Object.entries(FONTS).map(([k, name]) => `
+      <button type="button" class="pick-opt ${k === font ? "on" : ""}" role="radio" aria-checked="${k === font}" data-font-pick="${k}" style="font-family:'${name}',monospace">
+        <span>${k === font ? "(•)" : "( )"} ${esc(name)}</span><span class="ex">PLC1:%IW4 → 0O 1lI</span>
+      </button>`).join("")}
+    </div>
+    <p class="hint" style="margin:10px 0 0">${tui ? "The font is used everywhere in the terminal themes." : "The legacy themes use the font for code and values only."} Saved on this device.</p>`;
+  box.querySelectorAll("[data-theme-pick]").forEach((b) => (b.onclick = () => {
+    setTheme(b.dataset.themePick);
+    drawAppearance(box);
+    box.querySelector(`[data-theme-pick="${b.dataset.themePick}"]`).focus();
+  }));
+  box.querySelectorAll("[data-font-pick]").forEach((b) => (b.onclick = () => {
+    setFont(b.dataset.fontPick);
+    drawAppearance(box);
+    box.querySelector(`[data-font-pick="${b.dataset.fontPick}"]`).focus();
+  }));
+}
+
+// Charts draw in the theme's colors: redraw the page's charts when the theme changes (here or in another tab).
+new MutationObserver(() => { if (S.page && S.page.redraw) S.page.redraw(); })
+  .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
 
 // ---------------------------------------------------------------- router
 

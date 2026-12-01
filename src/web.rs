@@ -1073,6 +1073,39 @@ const INDEX: &str = include_str!("../ui/index.html");
 const APP_JS: &str = include_str!("../ui/app.js");
 const BUILDER_JS: &str = include_str!("../ui/builder.js");
 const STYLE: &str = include_str!("../ui/style.css");
+const THEME_JS: &str = include_str!("../ui/theme.js");
+
+/// The monospace faces the TUI themes use (ui/fonts, OFL.txt), built in so an offline Cowpoke draws the same.
+const FONTS: &[(&str, &[u8])] = &[
+    ("ibm-plex-mono-latin-400-normal.woff2", include_bytes!("../ui/fonts/ibm-plex-mono-latin-400-normal.woff2")),
+    ("ibm-plex-mono-latin-700-normal.woff2", include_bytes!("../ui/fonts/ibm-plex-mono-latin-700-normal.woff2")),
+    ("jetbrains-mono-latin-400-normal.woff2", include_bytes!("../ui/fonts/jetbrains-mono-latin-400-normal.woff2")),
+    ("jetbrains-mono-latin-700-normal.woff2", include_bytes!("../ui/fonts/jetbrains-mono-latin-700-normal.woff2")),
+    ("fira-code-latin-400-normal.woff2", include_bytes!("../ui/fonts/fira-code-latin-400-normal.woff2")),
+    ("fira-code-latin-700-normal.woff2", include_bytes!("../ui/fonts/fira-code-latin-700-normal.woff2")),
+    ("source-code-pro-latin-400-normal.woff2", include_bytes!("../ui/fonts/source-code-pro-latin-400-normal.woff2")),
+    ("source-code-pro-latin-700-normal.woff2", include_bytes!("../ui/fonts/source-code-pro-latin-700-normal.woff2")),
+    ("geist-mono-latin-400-normal.woff2", include_bytes!("../ui/fonts/geist-mono-latin-400-normal.woff2")),
+    ("geist-mono-latin-700-normal.woff2", include_bytes!("../ui/fonts/geist-mono-latin-700-normal.woff2")),
+    ("red-hat-mono-latin-400-normal.woff2", include_bytes!("../ui/fonts/red-hat-mono-latin-400-normal.woff2")),
+    ("red-hat-mono-latin-700-normal.woff2", include_bytes!("../ui/fonts/red-hat-mono-latin-700-normal.woff2")),
+    ("space-mono-latin-400-normal.woff2", include_bytes!("../ui/fonts/space-mono-latin-400-normal.woff2")),
+    ("space-mono-latin-700-normal.woff2", include_bytes!("../ui/fonts/space-mono-latin-700-normal.woff2")),
+    ("inconsolata-latin-400-normal.woff2", include_bytes!("../ui/fonts/inconsolata-latin-400-normal.woff2")),
+    ("inconsolata-latin-700-normal.woff2", include_bytes!("../ui/fonts/inconsolata-latin-700-normal.woff2")),
+];
+const FONT_LICENSE: &str = include_str!("../ui/fonts/OFL.txt");
+
+async fn font(Path(file): Path<String>) -> Response {
+    if file == "OFL.txt" {
+        return asset("text/plain; charset=utf-8", FONT_LICENSE).into_response();
+    }
+    match FONTS.iter().find(|(name, _)| *name == file) {
+        // The files never change within a build, so browsers may keep them for a day.
+        Some((_, bytes)) => ([(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "public, max-age=86400")], *bytes).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
 
 fn asset(ct: &'static str, body: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "no-cache")], body)
@@ -1084,6 +1117,8 @@ pub fn router(app: App) -> Router {
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", APP_JS) }))
         .route("/style.css", get(|| async { asset("text/css; charset=utf-8", STYLE) }))
         .route("/builder.js", get(|| async { asset("text/javascript; charset=utf-8", BUILDER_JS) }))
+        .route("/theme.js", get(|| async { asset("text/javascript; charset=utf-8", THEME_JS) }))
+        .route("/fonts/{file}", get(font))
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))

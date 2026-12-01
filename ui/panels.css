@@ -13,7 +13,7 @@
   --s7: #a0676f;
   --s8: var(--muted);
 }
-:root[data-theme="dark"] {
+:root[data-scheme="dark"] {
   --s3: #8ea3d1;
   --s4: #9dbb7a;
   --s5: #bb95c7;
@@ -96,8 +96,8 @@
 .pn-range { margin-left: auto; font-family: var(--font-code); }
 .pn-trend canvas { flex: 1; min-height: 0; width: 100%; display: block; }
 
-/* value */
-.pn-value { font: 700 2.4rem/1 var(--font-ui); font-stretch: 112%; font-variant-numeric: tabular-nums; margin: auto 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* value (the widget section also has class pn-value, so these name the inner div) */
+div.pn-value { font: 700 2.4rem/1 var(--font-ui); font-stretch: 112%; font-variant-numeric: tabular-nums; margin: auto 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pn-value small { font-size: 0.9rem; font-weight: 400; color: var(--muted); }
 .pn-value.alarming { color: var(--brass); }
 .pn-value.q-bad { color: var(--muted); }
@@ -116,7 +116,7 @@
 .pn-gauge .unit, .pn-gauge .end { font-size: 10px; fill: var(--muted); }
 
 /* lamp */
-.pn-lamp { display: flex; align-items: center; gap: 12px; margin: auto 0; font-size: 1.1rem; }
+div.pn-lamp { display: flex; align-items: center; gap: 12px; margin: auto 0; font-size: 1.1rem; }
 .pn-lamp .bulb { width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--rule); background: var(--sunk); flex: none; }
 .pn-lamp.on .bulb { background: var(--teal); border-color: var(--teal-hi); box-shadow: 0 0 0 4px color-mix(in srgb, var(--teal) 22%, transparent); }
 .pn-lamp.alarming .bulb { border-color: var(--brass); }
@@ -159,3 +159,28 @@
 .pn-insight p { margin: 4px 0; color: var(--ink-2); }
 .pn-insight ul { margin: 6px 0; padding-left: 18px; }
 .pn-insight .pn-fix { color: var(--ink); }
+
+/* TUI themes (style.css): plain notes for counts and severities, flat widgets, square lamps. */
+:root[data-tui] .alarm-pill { font: 400 12px var(--font-ui); border: 0; border-radius: 0; padding: 0 0.3ch; background: transparent; }
+:root[data-tui] .alarm-pill::before { content: "["; color: var(--brass); }
+:root[data-tui] .alarm-pill::after { content: "]"; color: var(--brass); }
+:root[data-tui] .alarm-pill.hot { background: transparent; color: var(--brass); }
+:root[data-tui] .alarm-pill:hover { color: var(--teal); }
+:root[data-tui] .pn-sev { font: 400 12px var(--font-ui); border: 0; padding: 0; letter-spacing: 0.03em; }
+:root[data-tui] :is(.pn-chip) { font-size: 12px; }
+:root[data-tui] .pn-tagopt { font-size: 12px; padding: 2px 0.3ch; }
+:root[data-tui] .pn-tagopt.on { outline: none; color: var(--teal); }
+:root[data-tui] .pn-board-card { background: transparent; padding: 10px 12px; }
+:root[data-tui] .pn-board-card::before { height: 1px; }
+:root[data-tui] .pn-board-card:hover { background: transparent; border-color: var(--teal); }
+:root[data-tui] .pn-board-card b { font-size: 15px; font-stretch: 100%; }
+:root[data-tui] .pn-wh { min-height: 28px; padding: 4px 10px; }
+:root[data-tui] .pn-wh b { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
+:root[data-tui] .pn-legend, :root[data-tui] .pn-meta, :root[data-tui] .pn-alist li, :root[data-tui] .pn-alist .when { font-size: 12px; }
+:root[data-tui] div.pn-value { font-stretch: 100%; }
+:root[data-tui] div.pn-lamp { font-size: 12px; }
+:root[data-tui] .pn-lamp .bulb { border-radius: 0; width: 24px; height: 24px; }
+:root[data-tui] .pn-lamp.on .bulb { box-shadow: none; }
+:root[data-tui] .pn-alist li.active { box-shadow: none; border-left: 2px solid var(--brass); }
+:root[data-tui] .pn-row-active td:first-child { box-shadow: none; border-left: 2px solid var(--brass); }
+:root[data-tui] .pn-insight h3 { font-size: 12px; }

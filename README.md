@@ -63,7 +63,7 @@ For something closer to a real plant, `examples/plant.yaml` has four machines on
 | `COWPOKE_HUB` | | Agent only: the hub's URL (`https://…`) |
 | `COWPOKE_AGENT_TOKEN` | | Agent only: the token the hub showed when the agent was created |
 | `COWPOKE_TELEMETRY` | off | `on` sends an anonymous daily usage ping. `DO_NOT_TRACK=1` keeps it off. See [Usage ping](#usage-ping). |
-| `COWPOKE_TELEMETRY_URL` | `https://telemetry.ohmstead.io/v1/cowpoke` | Where the usage ping goes |
+| `COWPOKE_TELEMETRY_URL` | `https://ohmstead.io/api/telemetry/cowpoke` | Where the usage ping goes |
 
 The web UI has no HTTPS of its own. Off a trusted network, put it behind a reverse proxy (Caddy, Traefik, nginx) that terminates TLS.
 

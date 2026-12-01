@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::model::Config;
 
-pub const DEFAULT_URL: &str = "https://telemetry.ohmstead.io/v1/cowpoke";
+pub const DEFAULT_URL: &str = "https://ohmstead.io/api/telemetry/cowpoke";
 const FIRST_DELAY: Duration = Duration::from_secs(60);
 const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const TIMEOUT: Duration = Duration::from_secs(10);

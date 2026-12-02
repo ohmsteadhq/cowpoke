@@ -10,6 +10,8 @@
 //!   ΔP  = a + b·r²              pump curve meets system curve (affinity laws), r = f / f_base
 //!   I²  = c + d·r² + e·r⁴       magnetizing current² + torque current²
 //!   Vdc = g + h·(I·Vout)/1000   bus droop with load
+//!   Q   = a + b·r + c·ΔP        a displacement pump's flow, less slip (leakage) with pressure
+//!   Q²  = a + b·r² + c·ΔP       a centrifugal pump's flow, from its curve
 //! ```
 //!
 //! What the twin can't explain is the residual; residuals are the foreman's evidence for
@@ -65,9 +67,11 @@ pub struct TwinDef {
     pub discharge: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suction: Option<String>,
-    /// Context: read and shown with the twin, not modelled yet.
+    /// The pump's flow: modelled from speed (and ΔP, when there is a discharge pressure), so a pump
+    /// that leaks inside or wears shows as less flow than its speed and pressure call for. Never an input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
+    /// Context: read and shown with the twin, not modelled yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,7 +104,9 @@ pub struct TwinDef {
     /// How long the twin remembers, in hours of steady running. Default a week.
     #[serde(default = "d_half")]
     pub half_life_h: f64,
-    /// Seconds of steady running learned before the baseline is frozen. Default 10 minutes.
+    /// Seconds of steady running learned before the baseline is frozen, at least. Default 10 minutes.
+    /// The warm-up goes on until the operating points (speed and every input) have stopped
+    /// widening for half as long: a batch machine has to see a whole batch first.
     #[serde(default = "d_warm")]
     pub warmup_s: u64,
     /// Don't learn a sample whose residual is beyond this many standard deviations.
@@ -214,7 +220,7 @@ impl TwinDef {
     /// The signals a sample needs, fresh.
     fn signals(&self) -> Vec<(&'static str, &String)> {
         let mut v = vec![("freq", &self.freq), ("current", &self.current)];
-        for (role, k) in [("discharge", &self.discharge), ("suction", &self.suction), ("out_voltage", &self.out_voltage), ("dc_bus", &self.dc_bus)] {
+        for (role, k) in [("discharge", &self.discharge), ("suction", &self.suction), ("flow", &self.flow), ("out_voltage", &self.out_voltage), ("dc_bus", &self.dc_bus)] {
             if let Some(k) = k {
                 v.push((role, k));
             }
@@ -224,7 +230,7 @@ impl TwinDef {
 
     /// Context signals: shown with the twin, never required.
     fn context(&self) -> Vec<(&'static str, &String)> {
-        [("flow", &self.flow), ("level", &self.level), ("temperature", &self.temperature)]
+        [("level", &self.level), ("temperature", &self.temperature)]
             .into_iter()
             .filter_map(|(r, k)| k.as_ref().map(|k| (r, k)))
             .collect()
@@ -257,6 +263,15 @@ impl TwinDef {
             TwinKind::PumpPdVfd => vec![Kind::DpPd, Kind::CurrentPd],
             TwinKind::DriveLoad => vec![Kind::Current],
         };
+        if self.flow.is_some() {
+            m.push(match (self.kind, self.discharge.is_some()) {
+                (TwinKind::PumpVfd, _) => Kind::Flow,
+                // A drive-load twin with a discharge pressure is a pump whose load sets the pressure
+                // (a hydraulic power unit): a displacement pump's flow.
+                (_, true) => Kind::FlowPd,
+                (_, false) => Kind::FlowSpeed,
+            });
+        }
         if self.dc_bus.is_some() && self.out_voltage.is_some() {
             m.push(Kind::Bus);
         }
@@ -275,6 +290,12 @@ enum Kind {
     DpPd,
     /// A positive-displacement pump's current: torque follows the pressure it pushes against.
     CurrentPd,
+    /// A centrifugal pump's flow, from its curve: Q² = a + b·r² + c·ΔP.
+    Flow,
+    /// A displacement pump's flow: a + b·r + c·ΔP (it slips back more as the pressure rises).
+    FlowPd,
+    /// A pump's flow with no pressure to go on: a + b·r + c·r².
+    FlowSpeed,
 }
 
 impl Kind {
@@ -283,6 +304,7 @@ impl Kind {
             Kind::Dp | Kind::DpPd => "dp",
             Kind::Current | Kind::CurrentPd => "current",
             Kind::Bus => "dc_bus",
+            Kind::Flow | Kind::FlowPd | Kind::FlowSpeed => "flow",
         }
     }
     fn label(self) -> &'static str {
@@ -290,6 +312,7 @@ impl Kind {
             Kind::Dp | Kind::DpPd => "differential pressure",
             Kind::Current | Kind::CurrentPd => "motor current",
             Kind::Bus => "DC bus",
+            Kind::Flow | Kind::FlowPd | Kind::FlowSpeed => "flow",
         }
     }
     fn unit(self) -> &'static str {
@@ -297,6 +320,8 @@ impl Kind {
             Kind::Dp | Kind::DpPd => "bar",
             Kind::Current | Kind::CurrentPd => "A",
             Kind::Bus => "V",
+            // Whatever the transmitter reads in (m³/h, l/min, gpm).
+            Kind::Flow | Kind::FlowPd | Kind::FlowSpeed => "",
         }
     }
     /// The smallest residual standard deviation believed: below this is transmitter noise.
@@ -306,6 +331,7 @@ impl Kind {
             // Meter resolution only: the relative floor scales with the motor (a 1 hp conveyor draws 0.5 A).
             Kind::Current | Kind::CurrentPd => 0.05,
             Kind::Bus => 2.0,
+            Kind::Flow | Kind::FlowPd | Kind::FlowSpeed => 0.01,
         }
     }
     /// The smallest residual believed, as a share of the expected value: product and weather move a
@@ -324,6 +350,9 @@ impl Kind {
             Kind::Bus => vec![1.0, s.current * s.out_voltage / 1000.0],
             Kind::DpPd => vec![1.0, r, r * r],
             Kind::CurrentPd => vec![1.0, r * r, s.dp, s.dp * s.dp],
+            Kind::Flow => vec![1.0, r * r, s.dp],
+            Kind::FlowPd => vec![1.0, r, s.dp],
+            Kind::FlowSpeed => vec![1.0, r, r * r],
         }
     }
     /// What the regression fits (current is fitted squared: magnetizing and torque currents add in quadrature).
@@ -332,10 +361,12 @@ impl Kind {
             Kind::Dp | Kind::DpPd => s.dp,
             Kind::Current | Kind::CurrentPd => s.current * s.current,
             Kind::Bus => s.dc_bus,
+            Kind::Flow => s.flow * s.flow,
+            Kind::FlowPd | Kind::FlowSpeed => s.flow,
         }
     }
     fn measured(self, y: f64) -> f64 {
-        if matches!(self, Kind::Current | Kind::CurrentPd) { y.max(0.0).sqrt() } else { y }
+        if matches!(self, Kind::Current | Kind::CurrentPd | Kind::Flow) { y.max(0.0).sqrt() } else { y }
     }
 }
 
@@ -416,11 +447,11 @@ struct ModelState {
     extra: Vec<Extra>,
 }
 
-/// One trained input: a measurement, centred and scaled, alone or times speed or speed².
+/// One trained input: a measurement, centred and scaled, alone, times speed or speed², or squared.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Extra {
     input: String,
-    /// 0: x, 1: x·r, 2: x·r²
+    /// 0: x, 1: x·r, 2: x·r², 3: x² (a load that curves with it: viscosity with temperature)
     form: u8,
     mean: f64,
     scale: f64,
@@ -429,10 +460,10 @@ struct Extra {
 impl Extra {
     fn value(&self, s: &Sample) -> f64 {
         let x = (s.x.get(&self.input).copied().unwrap_or(self.mean) - self.mean) / self.scale;
-        x * s.r.powi(self.form as i32)
+        if self.form == 3 { x * x } else { x * s.r.powi(self.form as i32) }
     }
     fn label(&self) -> String {
-        format!("{}{}", self.input, ["", "·speed", "·speed²"][self.form.min(2) as usize])
+        format!("{}{}", self.input, ["", "·speed", "·speed²", "²"][self.form.min(3) as usize])
     }
 }
 
@@ -513,6 +544,44 @@ struct Learned {
     synth_learned: u64,
     #[serde(default)]
     rng: u64,
+    /// During a warm-up, per operating-point signal (speed, each input), the range learned so far.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    spread: BTreeMap<String, Spread>,
+}
+
+/// The range of one signal over a warm-up, and when (in samples learned of this recipe) it last widened.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Spread {
+    lo: f64,
+    hi: f64,
+    grew: u64,
+}
+
+impl Learned {
+    /// Note a learned sample's operating point. A signal widens its range when it goes past it by a
+    /// tenth of the range (or 1 % of its size): noise doesn't, a batch filling or a new speed does.
+    fn widen(&mut self, s: &Sample) {
+        let n = self.recipe_learned;
+        for (k, v) in std::iter::once(("speed", s.r)).chain(s.x.iter().map(|(k, v)| (k.as_str(), *v))) {
+            let e = self.spread.entry(k.to_string()).or_insert(Spread { lo: v, hi: v, grew: n });
+            let thr = (0.1 * (e.hi - e.lo)).max(0.01 * e.lo.abs().max(e.hi.abs())).max(1e-9);
+            if v > e.hi + thr {
+                e.hi = v;
+                e.grew = n;
+            } else if v < e.lo - thr {
+                e.lo = v;
+                e.grew = n;
+            }
+        }
+    }
+
+    /// The warm-up is done: `warmup_s` learned and the operating points steady for half that long
+    /// (or it has gone on WARMUP_CAP times as long: an input that drifts for ever).
+    fn warmed(&self, warmup_s: u64) -> bool {
+        let n = self.recipe_learned;
+        let grew = self.spread.values().map(|e| e.grew).max().unwrap_or(0);
+        n >= warmup_s && (n - grew >= warmup_s / 2 || n >= WARMUP_CAP * warmup_s)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -534,6 +603,8 @@ struct Stash {
 }
 
 const BUFFER_EVERY: u64 = 5;
+/// The longest a warm-up waits for the operating points to stop widening, in warm-ups.
+const WARMUP_CAP: u64 = 12;
 const BUFFER_MAX: usize = 6000;
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
@@ -544,6 +615,8 @@ struct Sample {
     dp: f64,
     out_voltage: f64,
     dc_bus: f64,
+    #[serde(default)]
+    flow: f64,
     /// The candidate inputs' values, by role or key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     x: BTreeMap<String, f64>,
@@ -631,6 +704,7 @@ impl Twin {
             dp: v("discharge") - v("suction"),
             out_voltage: v("out_voltage"),
             dc_bus: v("dc_bus"),
+            flow: v("flow"),
             x,
             recipe: self.learned.recipe.clone(),
         }))
@@ -691,6 +765,7 @@ impl Twin {
             }
         };
         l.recipe = Some(next);
+        l.spread.clear();
         for m in l.models.values_mut() {
             m.recent.clear();
             m.rough_avg = 1.0;
@@ -743,7 +818,7 @@ impl Twin {
     /// Watched transmitters (pressures and trained inputs) that have read exactly the same value for
     /// FLAT_S of running, and three times longer than they ever did before moving again.
     fn stuck(&mut self, now: DateTime<Utc>) -> Vec<String> {
-        let mut watch: Vec<String> = ["discharge", "suction"].iter().filter(|r| self.live.latest.contains_key(**r)).map(|r| r.to_string()).collect();
+        let mut watch: Vec<String> = ["discharge", "suction", "flow"].iter().filter(|r| self.live.latest.contains_key(**r)).map(|r| r.to_string()).collect();
         for m in self.learned.models.values() {
             for e in &m.extra {
                 if !watch.contains(&e.input) {
@@ -768,6 +843,7 @@ impl Twin {
                 let key = match role.as_str() {
                     "discharge" => self.def.discharge.clone(),
                     "suction" => self.def.suction.clone(),
+                    "flow" => self.def.flow.clone(),
                     "level" => self.def.level.clone(),
                     "temperature" => self.def.temperature.clone(),
                     _ => Some(role.clone()),
@@ -852,7 +928,7 @@ impl Twin {
         }
         let l = &mut self.learned;
         l.seen += 1;
-        let warm = l.recipe_learned < self.def.warmup_s;
+        let warm = l.baseline_at.is_none();
         let mut off: Vec<String> = zs
             .iter()
             .filter_map(|(k, z, t, r)| {
@@ -893,6 +969,9 @@ impl Twin {
             }
             l.learned += 1;
             l.recipe_learned += 1;
+            if warm {
+                l.widen(&s);
+            }
             self.rehearse();
             let l = &mut self.learned;
             if l.learned % BUFFER_EVERY == 0 {
@@ -901,7 +980,12 @@ impl Twin {
                     l.buffer.pop_front();
                 }
             }
-            if l.recipe_learned == self.def.warmup_s && l.baseline_at.is_none() {
+            if warm && l.warmed(self.def.warmup_s) {
+                // The warm-up has seen the machine's range: fit the inputs that explain it (a batch
+                // machine's load follows the batch) before judging anything against it.
+                self.retrain(now);
+                self.learned.spread.clear();
+                let l = &self.learned;
                 if l.prev_recipe.is_some() {
                     let r = l.recipe.clone().unwrap_or_default();
                     self.freeze_baseline(now, &format!("recipe {r}: first steady running learned"));
@@ -919,7 +1003,7 @@ impl Twin {
     }
 
     /// Retrain the regressions from the accepted samples: try each candidate input (alone, × speed,
-    /// × speed²), keep the ones that cut the error on held-out data (the last 30 %, by time) by 5 % or
+    /// × speed², squared), keep the ones that cut the error on held-out data (the last 30 %, by time) by 5 % or
     /// more, up to three, and refit. A model whose inputs change gets a new baseline. Returns what
     /// happened per model.
     fn train(&mut self, now: DateTime<Utc>) -> Vec<Value> {
@@ -985,7 +1069,7 @@ impl Twin {
             while chosen.len() < 3 {
                 let mut step: Option<(f64, Extra)> = None;
                 for c in &candidates {
-                    for form in 0..3u8 {
+                    for form in 0..4u8 {
                         if chosen.iter().any(|e| &e.input == c && e.form == form) {
                             continue;
                         }
@@ -1022,17 +1106,19 @@ impl Twin {
                     m.var = best * best;
                     m.mse = Some(best * best);
                     m.trend = 0.0;
-                    if m.baseline.is_some() {
+                    let rebased = m.baseline.is_some();
+                    if rebased {
                         m.baseline = Some(m.rls.theta.clone());
                     }
                     r["changed"] = json!(true);
                     let note = format!(
-                        "Foreman retrained {}: inputs {} (error {:.3} → {:.3} {}); baseline reset",
+                        "Foreman retrained {}: inputs {} (error {:.3} → {:.3} {}){}",
                         k.label(),
                         if labels.is_empty() { "speed only".into() } else { labels.join(", ") },
                         current,
                         best,
-                        k.unit()
+                        k.unit(),
+                        if rebased { "; baseline reset" } else { "" }
                     );
                     self.version(now, &note);
                 }
@@ -1102,6 +1188,7 @@ impl Twin {
                 Kind::Dp | Kind::DpPd => s.dp = y,
                 Kind::Current | Kind::CurrentPd => s.current = y.max(0.0),
                 Kind::Bus => s.dc_bus = y,
+                Kind::Flow | Kind::FlowPd | Kind::FlowSpeed => s.flow = y.max(0.0),
             }
         }
         Some(s)
@@ -1111,7 +1198,7 @@ impl Twin {
     fn rehearse(&mut self) {
         let Some(sy) = self.synth.clone() else { return };
         let Some(t) = &self.learned.teacher else { return };
-        if (!self.learned.recipe_blind && t.recipe != self.learned.recipe) || self.learned.recipe_learned < self.def.warmup_s {
+        if (!self.learned.recipe_blind && t.recipe != self.learned.recipe) || self.learned.baseline_at.is_none() {
             return;
         }
         self.learned.synth_credit += sy.share / (1.0 - sy.share);
@@ -1132,7 +1219,7 @@ impl Twin {
         let Some(sy) = &self.synth else { return };
         let l = &self.learned;
         let (Some(a), Some(b)) = (l.started_at, l.last_ts) else { return };
-        if ((b - a).num_seconds() as f64) < sy.after_days * 86400.0 || l.recipe_learned < self.def.warmup_s {
+        if ((b - a).num_seconds() as f64) < sy.after_days * 86400.0 || l.baseline_at.is_none() {
             return;
         }
         // A recipe still being compared with the last, or a run younger than recipe_days: not yet.
@@ -1197,7 +1284,7 @@ impl Twin {
                 (Some(r), false) => format!(", running recipe {r}"),
                 _ => String::new(),
             },
-            if self.learned.recipe_learned < self.def.warmup_s { ", still warming up: treat with care" } else { "" }
+            if self.learned.baseline_at.is_none() { ", still warming up: treat with care" } else { "" }
         );
         let status = n["status"].as_str().unwrap_or("no data");
         let Some(models) = n["models"].as_object() else {
@@ -1517,9 +1604,75 @@ struct DayStats {
     was_steady: bool,
 }
 
+const TICK_MS: i64 = TICK.as_millis() as i64;
+
+fn close_hold(s: &mut DayStats) {
+    if let Some((a, b, why, z)) = s.open.take() {
+        if b - a >= 30.0 {
+            s.episodes.push(json!({"from": a, "to": b, "minutes": round((b - a) / 60.0, 1), "peak_z": round(z, 1), "why": why}));
+        }
+    }
+}
+
+/// One live tick of a replay at `ms` (the data's clock), and what it did. `steady` and `holding`
+/// count ticks.
+fn replay_tick(tw: &mut Twin, s: &mut DayStats, ms: i64) {
+    tw.tick(DateTime::from_timestamp_millis(ms).unwrap_or_default());
+    let ts = ms as f64 / 1000.0;
+    let st = tw.live.last["status"].as_str().unwrap_or("");
+    let steady_now = tw.live.last.get("models").is_some();
+    if steady_now {
+        s.steady += 1;
+        if !s.was_steady && s.starts.len() < 50 {
+            s.starts.push(ts);
+        }
+    }
+    s.was_steady = steady_now;
+    if let Some(models) = tw.live.last.get("models").and_then(|m| m.as_object()) {
+        for (k, m) in models {
+            let z = m["z"].as_f64().unwrap_or(0.0);
+            if z.abs() >= 8.0 && s.blips.len() < 20 && s.blips.last().is_none_or(|b: &Value| ts - b["t"].as_f64().unwrap_or(0.0) > 60.0) {
+                s.blips.push(json!({"t": ts, "model": k, "z": round(z, 1)}));
+            }
+        }
+    }
+    if st == "no data" {
+        let why = tw.live.last["detail"].as_str().unwrap_or("").to_string();
+        match &mut s.nodata_open {
+            Some((_, last, _)) if ts - *last <= 10.0 => *last = ts,
+            _ => {
+                if let Some((a, b, w)) = s.nodata_open.take() {
+                    if b - a >= 60.0 {
+                        s.nodata.push(json!({"from": a, "to": b, "why": w}));
+                    }
+                }
+                s.nodata_open = Some((ts, ts, why));
+            }
+        }
+    }
+    if let Some(why) = st.strip_prefix("holding: ") {
+        s.holding += 1;
+        let z = tw.live.last["models"].as_object().map(|m| m.values().filter_map(|v| v["z"].as_f64()).fold(0.0f64, |a, b| a.max(b.abs()))).unwrap_or(0.0);
+        match &mut s.open {
+            Some((_, last, reason, peak)) if ts - *last <= 120.0 => {
+                *last = ts;
+                if z > *peak {
+                    *peak = z;
+                    *reason = why.to_string();
+                }
+            }
+            _ => {
+                close_hold(s);
+                s.open = Some((ts, ts, why.to_string(), z));
+            }
+        }
+    }
+}
+
 /// Feed recorded data through the twins in a data folder, file by file, as if it were live, and save
 /// what they learned after each file. Each file is CSV (optionally .gz): a `t` column (Unix seconds)
-/// then one column per `service/tag`. Returns, per file and twin, what happened.
+/// then one column per `service/tag`, at any interval: each row is held on the live 100 ms clock until
+/// the next. Returns, per file and twin, what happened.
 pub fn replay(data_dir: &std::path::Path, files: &[PathBuf]) -> anyhow::Result<Value> {
     use std::io::{BufRead, BufReader, Read};
     let t = Twins::open(data_dir);
@@ -1535,18 +1688,26 @@ pub fn replay(data_dir: &std::path::Path, files: &[PathBuf]) -> anyhow::Result<V
             cols.iter().map(|c| split(c).and_then(|k| routes.get(&k).cloned()).unwrap_or_default()).collect();
         let mut twins = t.twins.lock();
         let mut stats: Vec<DayStats> = twins.iter().map(|tw| DayStats { learned_before: tw.learned.learned, ..Default::default() }).collect();
-        let close = |s: &mut DayStats| {
-            if let Some((a, b, why, z)) = s.open.take() {
-                if b - a >= 30.0 {
-                    s.episodes.push(json!({"from": a, "to": b, "minutes": round((b - a) / 60.0, 1), "peak_z": round(z, 1), "why": why}));
-                }
-            }
-        };
+        // Live twins tick every TICK whatever the polling rate, and their windows, learning rate and
+        // warm-up count ticks: a row is held until the next one, ticking on the live clock.
+        let (mut prev_ms, mut next_ms): (Option<i64>, i64) = (None, 0);
         for line in lines {
             let line = line?;
             let mut fields = line.split(',');
             let Some(ts) = fields.next().and_then(|v| v.trim().parse::<f64>().ok()) else { continue };
-            let now = DateTime::from_timestamp_millis((ts * 1000.0) as i64).unwrap_or_default();
+            let ms = (ts * 1000.0).round() as i64;
+            let now = DateTime::from_timestamp_millis(ms).unwrap_or_default();
+            // Values keep the row's timestamp, so a gap goes stale after STALE_S just as a lost poll
+            // does live; past that every tick would say "no data", so the gap is skipped.
+            if let Some(prev) = prev_ms {
+                let until = ms.min(prev + (STALE_S + 1) * 1000);
+                while next_ms < until {
+                    for (tw, s) in twins.iter_mut().zip(stats.iter_mut()) {
+                        replay_tick(tw, s, next_ms);
+                    }
+                    next_ms += TICK_MS;
+                }
+            }
             for (i, f) in fields.enumerate() {
                 let Some(targets) = col_routes.get(i + 1) else { continue };
                 if targets.is_empty() {
@@ -1559,62 +1720,22 @@ pub fn replay(data_dir: &std::path::Path, files: &[PathBuf]) -> anyhow::Result<V
                     }
                 }
             }
-            for (tw, s) in twins.iter_mut().zip(stats.iter_mut()) {
-                tw.tick(now);
+            for s in stats.iter_mut() {
                 s.rows += 1;
-                let st = tw.live.last["status"].as_str().unwrap_or("");
-                let steady_now = tw.live.last.get("models").is_some();
-                if steady_now {
-                    s.steady += 1;
-                    if !s.was_steady && s.starts.len() < 50 {
-                        s.starts.push(ts);
-                    }
-                }
-                s.was_steady = steady_now;
-                if let Some(models) = tw.live.last.get("models").and_then(|m| m.as_object()) {
-                    for (k, m) in models {
-                        let z = m["z"].as_f64().unwrap_or(0.0);
-                        if z.abs() >= 8.0 && s.blips.len() < 20 && s.blips.last().is_none_or(|b: &Value| ts - b["t"].as_f64().unwrap_or(0.0) > 60.0) {
-                            s.blips.push(json!({"t": ts, "model": k, "z": round(z, 1)}));
-                        }
-                    }
-                }
-                if st == "no data" {
-                    let why = tw.live.last["detail"].as_str().unwrap_or("").to_string();
-                    match &mut s.nodata_open {
-                        Some((_, last, _)) if ts - *last <= 10.0 => *last = ts,
-                        _ => {
-                            if let Some((a, b, w)) = s.nodata_open.take() {
-                                if b - a >= 60.0 {
-                                    s.nodata.push(json!({"from": a, "to": b, "why": w}));
-                                }
-                            }
-                            s.nodata_open = Some((ts, ts, why));
-                        }
-                    }
-                }
-                if let Some(why) = st.strip_prefix("holding: ") {
-                    s.holding += 1;
-                    let z = tw.live.last["models"].as_object().map(|m| m.values().filter_map(|v| v["z"].as_f64()).fold(0.0f64, |a, b| a.max(b.abs()))).unwrap_or(0.0);
-                    match &mut s.open {
-                        Some((_, last, reason, peak)) if ts - *last <= 120.0 => {
-                            *last = ts;
-                            if z > *peak {
-                                *peak = z;
-                                *reason = why.to_string();
-                            }
-                        }
-                        _ => {
-                            close(s);
-                            s.open = Some((ts, ts, why.to_string(), z));
-                        }
-                    }
-                }
             }
+            // Rows faster than the live tick update the values without a tick of their own, as a
+            // poll between ticks would.
+            if ms >= next_ms {
+                for (tw, s) in twins.iter_mut().zip(stats.iter_mut()) {
+                    replay_tick(tw, s, ms);
+                }
+                next_ms = ms + TICK_MS;
+            }
+            prev_ms = Some(ms);
         }
         let mut per = serde_json::Map::new();
         for (tw, s) in twins.iter_mut().zip(stats.iter_mut()) {
-            close(s);
+            close_hold(s);
             if let Some((a, b, w)) = s.nodata_open.take() {
                 if b - a >= 60.0 {
                     s.nodata.push(json!({"from": a, "to": b, "why": w}));
@@ -1845,6 +1966,45 @@ mod tests {
         now
     }
 
+    /// Ten minutes of steady running at `step_ms` a row, replayed into a fresh data folder: what was learned.
+    fn replay_steady(step_ms: i64, gap: Option<(i64, i64)>) -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("twins.yaml"), "twins:\n  - {name: p1, freq: d/f, current: d/i, discharge: d/pd, suction: d/ps, warmup_s: 60}\n").unwrap();
+        let mut csv = String::from("t,d/f,d/i,d/pd,d/ps\n");
+        let (f, r): (f64, f64) = (50.0, 50.0 / 60.0);
+        let mut ms = 0;
+        let mut k = 0;
+        while ms < 600_000 {
+            if !gap.is_some_and(|(a, b)| ms >= a && ms < b) {
+                let wob = ((k % 7) as f64 - 3.0) * 0.003;
+                let i = (100.0 + 300.0 * r * r + 600.0 * r.powi(4)).sqrt() + wob * 10.0;
+                let dp = 1.0 + 4.0 * r * r + wob;
+                csv += &format!("{:.3},{f},{i},{},{}\n", 1.8e9 + ms as f64 / 1000.0, dp + 0.3 + wob * 0.2, 0.3 + wob * 0.2);
+            }
+            ms += step_ms;
+            k += 1;
+        }
+        let path = dir.path().join("day.csv");
+        std::fs::write(&path, csv).unwrap();
+        replay(dir.path(), &[path]).unwrap()[0]["twins"]["p1"].clone()
+    }
+
+    #[test]
+    fn replay_ticks_on_the_live_clock_whatever_the_row_interval() {
+        // Live, a twin learns once a second of steady running. So must a replay of 2 s rows, 1 s
+        // rows or 50 ms rows: the warm-up and windows count ticks, not rows.
+        for step in [2000, 1000, 100, 50] {
+            let r = replay_steady(step, None);
+            let learned = r["learned"].as_u64().unwrap();
+            assert!((595..=600).contains(&learned), "{step} ms rows: learned {learned} in 600 s");
+            assert_eq!(r["baseline"], true);
+        }
+        // A five-minute hole in the data is no data, not five minutes of the last row.
+        let r = replay_steady(2000, Some((120_000, 420_000)));
+        let learned = r["learned"].as_u64().unwrap();
+        assert!((290..=310).contains(&learned), "learned {learned} with a 300 s gap");
+    }
+
     #[test]
     fn learns_a_healthy_pump_then_holds_on_a_fault() {
         let mut t = Twin::new(def(), None);
@@ -1901,6 +2061,93 @@ mod tests {
         assert!(cur["inputs"].as_array().unwrap().iter().any(|x| x.as_str().unwrap().starts_with("d/tt")), "{r:?}");
         assert!(cur["rmse_after"].as_f64().unwrap() < cur["rmse_before"].as_f64().unwrap() * 0.5, "{r:?}");
         assert!(t.learned.history.last().unwrap().note.contains("Foreman retrained"));
+    }
+
+    #[test]
+    fn a_batch_machine_warms_up_over_a_whole_batch_then_holds_only_on_a_fault() {
+        // A scraper at one speed whose load follows the batch weight: 300 kg → 1,500 kg over the
+        // first 24 min of each hour's batch, mixed to 50 min, then stopped. Ten minutes of the first
+        // charge isn't the machine: warmed up on that, it held on every full batch for ever.
+        let mut d = def();
+        d.kind = TwinKind::DriveLoad;
+        d.discharge = None;
+        d.suction = None;
+        d.warmup_s = 600;
+        d.inputs = vec!["d/wt".into()];
+        let mut t = Twin::new(d, None);
+        let mut now = Utc::now();
+        let mut k = 0u64;
+        let mut batch = |t: &mut Twin, now: &mut DateTime<Utc>, load_mul: f64| -> (u64, u64) {
+            let (mut steady, mut holding) = (0, 0);
+            for i in 0..36_000u64 {
+                let min = i as f64 / 600.0;
+                let f = if min < 50.0 { 30.0 } else { 0.0 };
+                let wt = 300.0 + 1200.0 * (min / 24.0).min(1.0) + (((k * 7919) % 13) as f64 - 6.0) * 0.5;
+                let torque = (0.2 + 0.5 * (wt / 1500.0) * (0.5 + f / 60.0)) * load_mul;
+                let i_a = if f > 0.0 { 7.0 * (0.33f64.powi(2) + (0.944 * torque).powi(2)).sqrt() + (((k * 31) % 7) as f64 - 3.0) * 0.003 } else { 0.0 };
+                for (role, v) in [("freq", f), ("current", i_a), ("d/wt", wt)] {
+                    t.live.latest.insert(role.to_string(), (v, *now));
+                }
+                t.tick(*now);
+                let st = t.live.last["status"].as_str().unwrap_or("");
+                if min > 1.0 && min < 50.0 && t.learned.baseline_at.is_some() {
+                    steady += 1;
+                    holding += st.starts_with("holding") as u64;
+                }
+                *now += chrono::TimeDelta::milliseconds(100);
+                k += 1;
+            }
+            (steady, holding)
+        };
+        batch(&mut t, &mut now, 1.0);
+        let at = t.learned.history.iter().find(|v| v.note.starts_with("commissioning")).expect("warmed up in the first batch");
+        assert!(at.learned_s > 1500, "warm-up ended at {} s learned, before the batch was full", at.learned_s);
+        assert!(!t.learned.models["current"].extra.is_empty(), "warm-up ends with the weight trained in");
+        for _ in 0..3 {
+            let (steady, holding) = batch(&mut t, &mut now, 1.0);
+            assert!(holding * 100 < steady, "held {holding} of {steady} ticks of a normal batch: {}", t.live.last);
+        }
+        // A real fault still holds: 20 % more load at the same weight.
+        let (steady, holding) = batch(&mut t, &mut now, 1.2);
+        assert!(holding * 2 > steady, "held only {holding} of {steady} ticks with 20 % more load");
+    }
+
+    #[test]
+    fn a_pump_that_leaks_inside_shows_in_its_flow() {
+        // A hydraulic power unit: a displacement pump at fixed speed, its pressure set by the load (a
+        // staircase every minute). Internal leakage costs flow at the same speed and pressure, and
+        // hardly any current: only the flow model can see it.
+        let mut d = def();
+        d.kind = TwinKind::DriveLoad;
+        d.suction = None;
+        d.flow = Some("d/q".into());
+        let mut t = Twin::new(d, None);
+        assert!(t.def.models().contains(&Kind::FlowPd));
+        let mut now = Utc::now();
+        let mut k = 0u64;
+        let mut run = |t: &mut Twin, now: &mut DateTime<Utc>, leak: f64, n: u64| -> u64 {
+            let mut held = 0;
+            for _ in 0..n {
+                let p = [150.0, 190.0, 145.0, 155.0, 165.0, 155.0][((k / 100) % 6) as usize];
+                let wob = (((k * 7919) % 13) as f64 - 6.0) * 0.002;
+                let q = (8.0 - 0.006 * p) * (1.0 - leak) + wob;
+                let i = 1.0 + 0.02 * p + wob;
+                for (role, v) in [("freq", 50.0), ("current", i), ("discharge", p + wob * 10.0), ("flow", q)] {
+                    t.live.latest.insert(role.to_string(), (v, *now));
+                }
+                t.tick(*now);
+                held += t.live.last["status"].as_str().unwrap_or("").starts_with("holding") as u64;
+                *now += chrono::TimeDelta::milliseconds(100);
+                k += 1;
+            }
+            held
+        };
+        run(&mut t, &mut now, 0.0, 30_000);
+        assert!(t.learned.baseline_at.is_some());
+        assert_eq!(run(&mut t, &mut now, 0.0, 6000), 0, "healthy: {}", t.live.last);
+        let held = run(&mut t, &mut now, 0.12, 6000);
+        assert!(held > 3000, "held {held} of 6000 ticks leaking 12 %: {}", t.live.last);
+        assert!(t.live.last["status"].as_str().unwrap().contains("flow"), "{}", t.live.last);
     }
 
     #[test]

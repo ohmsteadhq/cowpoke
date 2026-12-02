@@ -59,9 +59,11 @@
 .pn-suggest { position: absolute; top: 100%; left: 0; right: 0; z-index: 4; background: var(--card); border: 1px solid var(--rule); max-height: 260px; overflow: auto; }
 .pn-tagpick { display: grid; gap: 8px; border-top: 1px solid var(--rule); padding-top: 12px; }
 .pn-tagpick #tfilter { flex: 1; max-width: 320px; }
-.pn-taglist { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 4px; max-height: 240px; overflow: auto; }
-.pn-tagopt { display: flex; justify-content: space-between; gap: 8px; text-align: left; font-weight: 400; padding: 6px 9px; width: 100%; }
-.pn-tagopt .muted { font-size: 0.74rem; }
+.pn-taglist { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 4px 16px; max-height: 240px; overflow: auto; }
+.pn-tagopt { display: flex; justify-content: space-between; gap: 8px; text-align: left; font-weight: 400; padding: 6px 9px; width: 100%; min-width: 0; }
+/* A long tag name is cut with an ellipsis (its title has the whole name); the type beside it stays whole. */
+.pn-tagopt .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pn-tagopt .muted { flex: none; font-size: 0.74rem; white-space: nowrap; }
 .pn-tagopt.on { outline: 2px solid var(--teal); outline-offset: -2px; }
 .pn-chosen { display: flex; flex-wrap: wrap; gap: 6px; }
 .pn-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--rule); padding: 2px 4px 2px 8px; font-size: 0.8rem; }
@@ -168,7 +170,8 @@ div.pn-lamp { display: flex; align-items: center; gap: 12px; margin: auto 0; fon
 :root[data-tui] .alarm-pill:hover { color: var(--teal); }
 :root[data-tui] .pn-sev { font: 400 12px var(--font-ui); border: 0; padding: 0; letter-spacing: 0.03em; }
 :root[data-tui] :is(.pn-chip) { font-size: 12px; }
-:root[data-tui] .pn-tagopt { font-size: 12px; padding: 2px 0.3ch; }
+:root[data-tui] .pn-tagopt { font-size: 12px; padding: 2px 0.3ch; gap: 0; }
+:root[data-tui] .pn-tagopt .muted { margin-left: auto; padding-left: 1.5ch; }
 :root[data-tui] .pn-tagopt.on { outline: none; color: var(--teal); }
 :root[data-tui] .pn-board-card { background: transparent; padding: 10px 12px; }
 :root[data-tui] .pn-board-card::before { height: 1px; }

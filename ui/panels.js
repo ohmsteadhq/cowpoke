@@ -71,7 +71,7 @@ function wireTagField(input, list, filterFn) {
       if (filterFn && !filterFn(t)) continue;
       const key = `${s.id}.${t.name}`;
       if (q && !key.toLowerCase().includes(q)) continue;
-      rows.push(`<button type="button" class="pn-tagopt" data-k="${esc(key)}"><span class="mono">${esc(key)}</span><span class="muted">${esc(t.datatype)}${t.units ? ` · ${esc(t.units)}` : ""}</span></button>`);
+      rows.push(`<button type="button" class="pn-tagopt" data-k="${esc(key)}"><span class="mono" title="${esc(key)}">${esc(key)}</span><span class="muted">${esc(t.datatype)}${t.units ? ` · ${esc(t.units)}` : ""}</span></button>`);
       if (rows.length >= 8) break;
     }
     list.innerHTML = rows.join("");
@@ -652,7 +652,7 @@ async function widgetEditor(existing, done) {
         if (q && !key.toLowerCase().includes(q) && !(s.name || "").toLowerCase().includes(q)) continue;
         const on = w.series.some((x) => x.service === s.id && x.tag === t.name);
         rows.push(`<button type="button" class="pn-tagopt ${on ? "on" : ""}" data-s="${esc(s.id)}" data-tag="${esc(t.name)}">
-          <span class="mono">${esc(key)}</span><span class="muted">${esc(t.datatype)}${t.units ? ` · ${esc(t.units)}` : ""}${t.historized ? " · history" : ""}</span></button>`);
+          <span class="mono" title="${esc(key)}">${esc(key)}</span><span class="muted">${esc(t.datatype)}${t.units ? ` · ${esc(t.units)}` : ""}${t.historized ? " · history" : ""}</span></button>`);
       }
       tlist.innerHTML = rows.slice(0, 80).join("") || `<p class="muted">No matching tags.</p>`;
       tlist.querySelectorAll("[data-s]").forEach((b) => (b.onclick = () => {

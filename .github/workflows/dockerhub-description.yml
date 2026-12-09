@@ -28,7 +28,7 @@ jobs:
           echo "Short: $short"; head -3 "$RUNNER_TEMP/overview.md"
       - uses: peter-evans/dockerhub-description@v4
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          username: voltasonnet  # owner of DOCKERHUB_DESCRIPTION_TOKEN
           password: ${{ secrets.DOCKERHUB_DESCRIPTION_TOKEN }}
           repository: ohmsteadhq/cowpoke
           short-description: ${{ steps.text.outputs.short }}

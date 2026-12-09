@@ -1,6 +1,7 @@
 # Copies site/dockerhub.md to the Docker Hub overview of ohmsteadhq/cowpoke whenever it changes on master.
 # The file's leading <!-- ... --> comment holds the short description (100 chars max) on its second line;
-# it is cut from the overview. Uses the same DOCKERHUB_USERNAME / DOCKERHUB_TOKEN secrets as image.yml.
+# it is cut from the overview. Docker Hub only lets a token with Read, Write, Delete scope edit the overview,
+# so this uses DOCKERHUB_DESCRIPTION_TOKEN (that scope); image.yml's DOCKERHUB_TOKEN is Read & Write and gets Forbidden.
 name: dockerhub-description
 
 on:
@@ -28,7 +29,7 @@ jobs:
       - uses: peter-evans/dockerhub-description@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          password: ${{ secrets.DOCKERHUB_DESCRIPTION_TOKEN }}
           repository: ohmsteadhq/cowpoke
           short-description: ${{ steps.text.outputs.short }}
           readme-filepath: ${{ runner.temp }}/overview.md

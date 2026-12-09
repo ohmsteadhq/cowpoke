@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod eip;
+pub mod eip_sym;
 pub mod iolink;
 pub mod modbus;
 pub mod mqtt;

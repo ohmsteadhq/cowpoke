@@ -1,6 +1,8 @@
 # A simulated Logix controller: answers EtherNet/IP Read Tag / Write Tag requests
-# (direct, routed to any slot, or batched) for the tags below, so HMIs and gateways
-# can test against it. Tag names are matched case-insensitively, like Logix.
+# (direct, routed to any slot, batched, or over a Forward Open connection) for the tags
+# below, and lists them to clients that upload the tag list (pycomm3, pylogix), so HMIs
+# and gateways can test against it. Tag names are matched case-insensitively, like Logix.
+# Batch.ID shows up as member ID of a structure tag Batch.
 id: logix-sim
 name: Logix simulator
 kind: eip

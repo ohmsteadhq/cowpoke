@@ -3,11 +3,13 @@
 //! Client: reads and writes Logix tags by symbolic name (`Program:Main.Level`) with the
 //! Read Tag (0x4C) and Write Tag (0x4D) services, routed through the backplane to `slot`
 //! with Unconnected Send. Server: a simulated Logix controller answering the same
-//! requests (direct, via Unconnected Send, or batched in a Multiple Service Packet) from
-//! the tag values, plus ListIdentity so browse tools find it.
+//! requests (direct, via Unconnected Send, batched in a Multiple Service Packet, or over
+//! a Forward Open connection with SendUnitData) from the tag values, plus ListIdentity,
+//! the Identity object, the controller name and a tag list upload (Symbol and Template
+//! objects, see [`super::eip_sym`]) so Logix drivers such as pycomm3 and pylogix connect.
 //!
-//! Not covered: connected (Forward Open) messaging, arrays beyond one element,
-//! UDTs other than STRING, and tag browsing.
+//! Not covered: arrays beyond one element, and in the client: connected messaging, UDTs
+//! other than STRING, and tag browsing.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use tokio::net::TcpStream;
 
 use crate::manager::Ctx;
 use crate::model::{DataType, Mode, ServiceDef, TagDef};
+use crate::services::eip_sym::{STRING_SIZE, SYMBOL_CLASS, Symbols, TEMPLATE_CLASS, Target};
 use crate::tags::{Origin, Quality, TagStore, coerce_tag};
 
 // ------------------------------------------------------------------ CIP types
@@ -192,7 +195,14 @@ pub fn tag_path(name: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Turn a symbolic CIP path back into a tag name (the inverse of [`tag_path`]).
-pub fn path_name(mut p: &[u8]) -> Option<String> {
+pub fn path_name(p: &[u8]) -> Option<String> {
+    path_name_with(p, &|_, _| None)
+}
+
+/// Like [`path_name`], also taking Symbol object instances (`class 0x6B, instance n`) in
+/// place of a symbolic segment: `instance(scope, n)` gives the name of symbol `n` in the
+/// scope named so far ("" for the controller, `Program:Main` for a program).
+pub fn path_name_with(mut p: &[u8], instance: &dyn Fn(&str, u32) -> Option<String>) -> Option<String> {
     let mut name = String::new();
     let mut idx: Vec<u32> = vec![];
     let flush = |name: &mut String, idx: &mut Vec<u32>| {
@@ -227,6 +237,15 @@ pub fn path_name(mut p: &[u8]) -> Option<String> {
                 idx.push(u32::from_le_bytes(p.get(2..6)?.try_into().ok()?));
                 p = &p[6..];
             }
+            0x20 => {
+                flush(&mut name, &mut idx);
+                let (class, n, rest) = logical(p)?;
+                if class != crate::services::eip_sym::SYMBOL_CLASS {
+                    return None;
+                }
+                name = instance(&name, n)?;
+                p = rest;
+            }
             _ => return None,
         }
     }
@@ -234,11 +253,26 @@ pub fn path_name(mut p: &[u8]) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// A class and instance logical segment pair: `0x20 class, 0x24 n` or `0x25 0 n16`.
+/// Returns the class, the instance and what follows.
+fn logical(p: &[u8]) -> Option<(u8, u32, &[u8])> {
+    if *p.first()? != 0x20 {
+        return None;
+    }
+    let class = *p.get(1)?;
+    match *p.get(2)? {
+        0x24 => Some((class, *p.get(3)? as u32, &p[4..])),
+        0x25 => Some((class, u16::from_le_bytes(p.get(4..6)?.try_into().ok()?) as u32, &p[6..])),
+        _ => None,
+    }
+}
+
 // ------------------------------------------------------------------ encapsulation
 
 const REGISTER_SESSION: u16 = 0x65;
 const UNREGISTER_SESSION: u16 = 0x66;
 const SEND_RR_DATA: u16 = 0x6F;
+const SEND_UNIT_DATA: u16 = 0x70;
 const LIST_IDENTITY: u16 = 0x63;
 const LIST_SERVICES: u16 = 0x04;
 
@@ -246,6 +280,26 @@ const READ_TAG: u8 = 0x4C;
 const WRITE_TAG: u8 = 0x4D;
 const UNCONNECTED_SEND: u8 = 0x52;
 const MULTIPLE_SERVICE: u8 = 0x0A;
+const GET_ATTRIBUTES_ALL: u8 = 0x01;
+const GET_ATTRIBUTE_LIST: u8 = 0x03;
+const GET_INSTANCE_ATTRIBUTE_LIST: u8 = 0x55;
+const FORWARD_OPEN: u8 = 0x54;
+const LARGE_FORWARD_OPEN: u8 = 0x5B;
+const FORWARD_CLOSE: u8 = 0x4E;
+
+/// The Identity object (class 1, instance 1).
+const IDENTITY: [u8; 4] = [0x20, 0x01, 0x24, 0x01];
+/// The controller's program name object (class 0x64, instance 1).
+const CONTROLLER_NAME: [u8; 4] = [0x20, 0x64, 0x24, 0x01];
+/// What the simulator says it is: Rockwell Automation, a PLC, product code and revision
+/// of a ControlLogix 5580 on firmware 33.11.
+const VENDOR: u16 = 1;
+const DEVICE_TYPE: u16 = 0x0E;
+const PRODUCT_CODE: u16 = 0x0055;
+const REVISION: [u8; 2] = [33, 11];
+const SERIAL: u32 = 0x434F5750; // "COWP"
+/// Most Forward Open connections one TCP session may hold.
+const MAX_CONNECTIONS: usize = 32;
 
 /// The Connection Manager object (class 6, instance 1).
 const CONNECTION_MANAGER: [u8; 4] = [0x20, 0x06, 0x24, 0x01];
@@ -589,6 +643,12 @@ fn default_product() -> String {
     "Cowpoke Logix simulator".into()
 }
 
+/// A Logix controller name from the service id: letters, digits and _ only.
+fn controller_name(id: &str) -> String {
+    let n: String = id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(40).collect();
+    if n.starts_with(|c: char| c.is_ascii_alphabetic()) { n } else { format!("C_{n}") }
+}
+
 struct Sim {
     def: ServiceDef,
     store: TagStore,
@@ -596,6 +656,26 @@ struct Sim {
     by_name: HashMap<String, usize>,
     product: String,
     next_session: Mutex<u32>,
+    /// The tag list clients upload.
+    symbols: Symbols,
+    /// The controller name (Get Attributes All on class 0x64).
+    controller_name: String,
+    next_connection: Mutex<u32>,
+}
+
+/// One Forward Open connection.
+struct Connection {
+    /// The originator's T->O connection id: put on our replies.
+    to_id: u32,
+    serial: u16,
+    vendor: u16,
+    originator: u32,
+}
+
+/// Connections opened on one TCP session, by the O->T id we gave out.
+#[derive(Default)]
+struct Session {
+    connections: HashMap<u32, Connection>,
 }
 
 /// A CIP reply: service | 0x80, status and data.
@@ -613,9 +693,14 @@ fn mr_reply(service: u8, status: u8, ext: Option<u16>, data: &[u8]) -> Vec<u8> {
 }
 
 impl Sim {
-    fn tag(&self, path: &[u8]) -> Option<&TagDef> {
-        let name = path_name(path)?;
-        self.by_name.get(&name.to_ascii_lowercase()).map(|&i| &self.def.tags[i])
+    /// What a Read Tag / Write Tag path names: a tag, or a structure of tags.
+    fn target(&self, path: &[u8]) -> Option<Target> {
+        let name = path_name_with(path, &|scope, n| self.symbols.instance_name(scope, n))?;
+        self.symbols.resolve(&self.by_name, &name.to_ascii_lowercase())
+    }
+
+    fn value(&self, i: usize) -> Value {
+        self.store.value(&self.def.id, &self.def.tags[i].name).unwrap_or(Value::Null)
     }
 
     /// Answer one Message Router request.
@@ -639,22 +724,44 @@ impl Sim {
         }
         let (path, data) = rest.split_at(plen);
         match service {
+            READ_TAG if logical(path).is_some_and(|(c, _, rest)| c == TEMPLATE_CLASS && rest.is_empty()) => {
+                let t = logical(path).unwrap().1 as u16;
+                match self.symbols.template_read(&self.def.tags, t, data) {
+                    Some((status, d)) => mr_reply(service, status, None, &d),
+                    None => mr_reply(service, 0x05, None, &[]),
+                }
+            }
             READ_TAG => {
-                let Some(t) = self.tag(path) else { return mr_reply(service, 0x05, Some(0), &[]) };
-                let ty = cip_type(t.datatype);
-                let v = self.store.value(&self.def.id, &t.name).unwrap_or(Value::Null);
+                let (ty, bytes) = match self.target(path) {
+                    Some(Target::Tag(i)) => {
+                        let t = &self.def.tags[i];
+                        let ty = cip_type(t.datatype);
+                        let mut b = encode_value(ty, &self.value(i))
+                            .or_else(|_| encode_value(ty, &crate::tags::zero(t.datatype)))
+                            .unwrap_or_default();
+                        if t.datatype == DataType::String {
+                            b.resize(STRING_SIZE, 0); // a controller sends the padding too
+                        }
+                        (ty, b)
+                    }
+                    Some(Target::Struct(s)) => {
+                        (self.symbols.struct_type(s), self.symbols.encode_struct(s, &self.def.tags, &|i| self.value(i)))
+                    }
+                    None => return mr_reply(service, 0x05, Some(0), &[]),
+                };
                 let mut out = ty.code.to_le_bytes().to_vec();
                 if let Some(h) = ty.handle {
                     out.extend_from_slice(&h.to_le_bytes());
                 }
-                match encode_value(ty, &v) {
-                    Ok(b) => out.extend_from_slice(&b),
-                    Err(_) => out.extend_from_slice(&encode_value(ty, &crate::tags::zero(t.datatype)).unwrap_or_default()),
-                }
+                out.extend(bytes);
                 mr_reply(service, 0, None, &out)
             }
             WRITE_TAG => {
-                let Some(t) = self.tag(path) else { return mr_reply(service, 0x05, Some(0), &[]) };
+                let t = match self.target(path) {
+                    Some(Target::Tag(i)) => &self.def.tags[i],
+                    Some(Target::Struct(s)) => return self.write_struct(s, data),
+                    None => return mr_reply(service, 0x05, Some(0), &[]),
+                };
                 if !t.writable {
                     return mr_reply(service, 0x0F, None, &[]);
                 }
@@ -739,8 +846,200 @@ impl Sim {
                 }
                 mr_reply(service, if any_err { 0x1E } else { 0 }, None, &out)
             }
+            GET_ATTRIBUTES_ALL if path == IDENTITY => mr_reply(service, 0, None, &self.identity_attributes()),
+            GET_ATTRIBUTES_ALL if path == CONTROLLER_NAME => {
+                let mut d = (self.controller_name.len() as u16).to_le_bytes().to_vec();
+                d.extend_from_slice(self.controller_name.as_bytes());
+                mr_reply(service, 0, None, &d)
+            }
+            GET_INSTANCE_ATTRIBUTE_LIST => {
+                // [Program:Name] class 0x6B, first instance.
+                let (scope, rest) = match path.first() {
+                    Some(0x91) => {
+                        let n = path.get(1).copied().unwrap_or(0) as usize;
+                        let Some(name) = path.get(2..2 + n).and_then(|b| std::str::from_utf8(b).ok()) else {
+                            return mr_reply(service, 0x04, None, &[]);
+                        };
+                        (name, &path[(2 + n + n % 2).min(path.len())..])
+                    }
+                    _ => ("", path),
+                };
+                match logical(rest) {
+                    Some((SYMBOL_CLASS, start, [])) => {
+                        let (status, d) = self.symbols.list(&self.def.tags, scope, start, data);
+                        mr_reply(service, status, None, &d)
+                    }
+                    _ => mr_reply(service, 0x05, None, &[]),
+                }
+            }
+            GET_ATTRIBUTE_LIST => match logical(path) {
+                Some((TEMPLATE_CLASS, t, [])) => match self.symbols.template_attributes(&self.def.tags, t as u16, data) {
+                    Some(d) => mr_reply(service, 0, None, &d),
+                    None => mr_reply(service, 0x05, None, &[]),
+                },
+                _ => mr_reply(service, 0x08, None, &[]),
+            },
             _ => mr_reply(service, 0x08, None, &[]),
         }
+    }
+
+    /// Write Tag on a whole structure: every member at once.
+    fn write_struct(&self, s: u16, data: &[u8]) -> Vec<u8> {
+        let want = self.symbols.struct_type(s);
+        if data.get(..4) != Some(&[&want.code.to_le_bytes()[..], &want.handle.unwrap().to_le_bytes()].concat()[..]) {
+            return mr_reply(WRITE_TAG, 0xFF, Some(0x2107), &[]);
+        }
+        let Some(body) = data.get(6..) else { return mr_reply(WRITE_TAG, 0x13, None, &[]) };
+        let vals = match self.symbols.decode_struct(s, &self.def.tags, body) {
+            Ok(v) => v,
+            Err(_) => return mr_reply(WRITE_TAG, 0x13, None, &[]),
+        };
+        let mut set = vec![];
+        for (i, v) in vals {
+            let t = &self.def.tags[i];
+            if !t.writable {
+                return mr_reply(WRITE_TAG, 0x0F, None, &[]);
+            }
+            match coerce_tag(t, &v) {
+                Ok(v) => set.push((t, v)),
+                Err(_) => return mr_reply(WRITE_TAG, 0x13, None, &[]),
+            }
+        }
+        for (t, v) in set {
+            self.store.set(&self.def.id, &t.name, v, Quality::Good, Origin::Service);
+        }
+        mr_reply(WRITE_TAG, 0, None, &[])
+    }
+
+    /// Identity object attributes 1-7, as Get Attributes All returns them.
+    fn identity_attributes(&self) -> Vec<u8> {
+        let mut d = VENDOR.to_le_bytes().to_vec();
+        d.extend_from_slice(&DEVICE_TYPE.to_le_bytes());
+        d.extend_from_slice(&PRODUCT_CODE.to_le_bytes());
+        d.extend_from_slice(&REVISION);
+        d.extend_from_slice(&0x0060u16.to_le_bytes()); // status: owned, run mode
+        d.extend_from_slice(&SERIAL.to_le_bytes());
+        let name = &self.product.as_bytes()[..self.product.len().min(32)];
+        d.push(name.len() as u8);
+        d.extend_from_slice(name);
+        d
+    }
+
+    /// A request that arrived with SendRRData: connection manager services that open and
+    /// close connections on this session, anything else to the message router.
+    fn unconnected(&self, m: &[u8], session: &mut Session) -> Vec<u8> {
+        match (m.first(), m.get(1..6)) {
+            (Some(&s @ (FORWARD_OPEN | LARGE_FORWARD_OPEN)), Some(p)) if p == [2, 0x20, 0x06, 0x24, 0x01] => {
+                self.forward_open(s, &m[6..], session)
+            }
+            (Some(&FORWARD_CLOSE), Some(p)) if p == [2, 0x20, 0x06, 0x24, 0x01] => self.forward_close(&m[6..], session),
+            _ => self.handle(m),
+        }
+    }
+
+    /// Forward Open / Large Forward Open: open a class 3 connection to the message router.
+    fn forward_open(&self, service: u8, d: &[u8], session: &mut Session) -> Vec<u8> {
+        // priority, ticks, O->T id, T->O id, serial, vendor, originator serial, multiplier,
+        // 3 reserved, O->T RPI, O->T params, T->O RPI, T->O params, trigger, path.
+        let params = if service == LARGE_FORWARD_OPEN { 4 } else { 2 };
+        let min = 32 + 2 * params;
+        if d.len() < min {
+            return mr_reply(service, 0x13, None, &[]);
+        }
+        let to_id = u32::from_le_bytes(d[6..10].try_into().unwrap());
+        let serial = u16::from_le_bytes([d[10], d[11]]);
+        let vendor = u16::from_le_bytes([d[12], d[13]]);
+        let originator = u32::from_le_bytes(d[14..18].try_into().unwrap());
+        let ot_rpi = &d[22..26];
+        let to_rpi = &d[26 + params..30 + params];
+        let trigger = d[30 + 2 * params];
+        let triple = || {
+            let mut r = serial.to_le_bytes().to_vec();
+            r.extend_from_slice(&vendor.to_le_bytes());
+            r.extend_from_slice(&originator.to_le_bytes());
+            r
+        };
+        if trigger & 0x0F != 3 {
+            // Only explicit messaging (transport class 3): "transport class not supported".
+            let mut r = triple();
+            r.extend_from_slice(&[0, 0]);
+            return mr_reply(service, 0x01, Some(0x0103), &r);
+        }
+        if session.connections.len() >= MAX_CONNECTIONS
+            || session.connections.values().any(|c| (c.serial, c.vendor, c.originator) == (serial, vendor, originator))
+        {
+            // "Connection in use or duplicate Forward Open" / out of connections.
+            let ext = if session.connections.len() >= MAX_CONNECTIONS { 0x0113 } else { 0x0100 };
+            let mut r = triple();
+            r.extend_from_slice(&[0, 0]);
+            return mr_reply(service, 0x01, Some(ext), &r);
+        }
+        let ot_id = {
+            let mut n = self.next_connection.lock();
+            *n = n.wrapping_add(1).max(1);
+            0x4350_0000 | (*n & 0xFFFF) // "CP" and a counter
+        };
+        session.connections.insert(ot_id, Connection { to_id, serial, vendor, originator });
+        let mut r = ot_id.to_le_bytes().to_vec();
+        r.extend_from_slice(&to_id.to_le_bytes());
+        r.extend(triple());
+        r.extend_from_slice(ot_rpi); // actual packet intervals: as asked
+        r.extend_from_slice(to_rpi);
+        r.extend_from_slice(&[0, 0]); // no application reply, reserved
+        mr_reply(service, 0, None, &r)
+    }
+
+    /// Forward Close: drop the connection the triple names.
+    fn forward_close(&self, d: &[u8], session: &mut Session) -> Vec<u8> {
+        if d.len() < 10 {
+            return mr_reply(FORWARD_CLOSE, 0x13, None, &[]);
+        }
+        let serial = u16::from_le_bytes([d[2], d[3]]);
+        let vendor = u16::from_le_bytes([d[4], d[5]]);
+        let originator = u32::from_le_bytes(d[6..10].try_into().unwrap());
+        let mut r = d[2..10].to_vec();
+        r.extend_from_slice(&[0, 0]);
+        let before = session.connections.len();
+        session.connections.retain(|_, c| (c.serial, c.vendor, c.originator) != (serial, vendor, originator));
+        if session.connections.len() == before {
+            // "Connection not found at target application".
+            return mr_reply(FORWARD_CLOSE, 0x01, Some(0x0107), &r);
+        }
+        mr_reply(FORWARD_CLOSE, 0, None, &r)
+    }
+
+    /// SendUnitData: a request on an open connection. None if the payload is malformed or
+    /// names no connection of this session.
+    fn connected(&self, d: &[u8], session: &Session) -> Option<Vec<u8>> {
+        let mut p = d.get(6..)?;
+        let count = u16::from_le_bytes(p.get(..2)?.try_into().ok()?);
+        p = &p[2..];
+        let (mut id, mut msg) = (None, None);
+        for _ in 0..count {
+            let ty = u16::from_le_bytes(p.get(..2)?.try_into().ok()?);
+            let len = u16::from_le_bytes(p.get(2..4)?.try_into().ok()?) as usize;
+            let body = p.get(4..4 + len)?;
+            match ty {
+                0x00A1 => id = Some(u32::from_le_bytes(body.get(..4)?.try_into().ok()?)),
+                0x00B1 => msg = Some(body),
+                _ => {}
+            }
+            p = &p[4 + len..];
+        }
+        let conn = session.connections.get(&id?)?;
+        let msg = msg?;
+        let (seq, m) = (msg.get(..2)?, msg.get(2..)?);
+        let reply = self.handle(m);
+        let mut out = vec![0, 0, 0, 0, 0, 0]; // interface handle, timeout
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&0x00A1u16.to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&conn.to_id.to_le_bytes());
+        out.extend_from_slice(&0x00B1u16.to_le_bytes());
+        out.extend_from_slice(&((reply.len() + 2) as u16).to_le_bytes());
+        out.extend_from_slice(seq);
+        out.extend(reply);
+        Some(out)
     }
 
     fn identity(&self, local: std::net::SocketAddr) -> Vec<u8> {
@@ -753,15 +1052,7 @@ impl Sim {
             std::net::IpAddr::V6(ip) => item.extend_from_slice(&ip.to_ipv4_mapped().map(|i| i.octets()).unwrap_or([0; 4])),
         }
         item.extend_from_slice(&[0; 8]);
-        item.extend_from_slice(&1u16.to_le_bytes()); // vendor: Rockwell
-        item.extend_from_slice(&0x0Eu16.to_le_bytes()); // device type: PLC
-        item.extend_from_slice(&0x0055u16.to_le_bytes()); // product code
-        item.extend_from_slice(&[33, 11]); // revision
-        item.extend_from_slice(&0u16.to_le_bytes()); // status
-        item.extend_from_slice(&0x434F5750u32.to_le_bytes()); // serial: "COWP"
-        let name = &self.product.as_bytes()[..self.product.len().min(32)];
-        item.push(name.len() as u8);
-        item.extend_from_slice(name);
+        item.extend(self.identity_attributes());
         item.push(3); // state: operational
         let mut d = 1u16.to_le_bytes().to_vec();
         d.extend_from_slice(&0x000Cu16.to_le_bytes());
@@ -773,6 +1064,7 @@ impl Sim {
     async fn serve(self: Arc<Self>, mut sock: TcpStream) -> Result<()> {
         let local = sock.local_addr()?;
         let mut session = 0u32;
+        let mut connections = Session::default();
         loop {
             let e = match Encap::read(&mut sock).await {
                 Ok(e) => e,
@@ -802,10 +1094,16 @@ impl Sim {
                     r.data = d;
                 }
                 SEND_RR_DATA if session != 0 && e.session == session => match rr_message(&e.data) {
-                    Some(m) => r.data = rr_data(&self.handle(m)),
+                    Some(m) => r.data = rr_data(&self.unconnected(m, &mut connections)),
                     None => r.status = 0x03,
                 },
-                SEND_RR_DATA => r.status = 0x64, // invalid session handle
+                SEND_UNIT_DATA if session != 0 && e.session == session => {
+                    match self.connected(&e.data, &connections) {
+                        Some(d) => r.data = d,
+                        None => r.status = 0x03,
+                    }
+                }
+                SEND_RR_DATA | SEND_UNIT_DATA => r.status = 0x64, // invalid session handle
                 _ => r.status = 0x01, // unsupported command
             }
             sock.write_all(&r.bytes()).await?;
@@ -828,6 +1126,9 @@ pub async fn server(ctx: &mut Ctx) -> Result<()> {
         by_name,
         product: s.product_name.clone(),
         next_session: Mutex::new(0),
+        symbols: Symbols::new(&ctx.def.tags, |t| cip_name(t).to_string()),
+        controller_name: controller_name(&ctx.def.id),
+        next_connection: Mutex::new(0),
     });
     let listener = crate::services::listen(&s.bind, s.port).await?;
     ctx.status.running(format!("Logix simulator on {}", listener.local_addr()?));
@@ -899,7 +1200,17 @@ mod tests {
         )
         .unwrap();
         let by_name = def.tags.iter().enumerate().map(|(i, t)| (cip_name(t).to_ascii_lowercase(), i)).collect();
-        Sim { def, store: TagStore::new(), by_name, product: default_product(), next_session: Mutex::new(0) }
+        let symbols = Symbols::new(&def.tags, |t| cip_name(t).to_string());
+        Sim {
+            def,
+            store: TagStore::new(),
+            by_name,
+            product: default_product(),
+            next_session: Mutex::new(0),
+            symbols,
+            controller_name: "es".into(),
+            next_connection: Mutex::new(0),
+        }
     }
 
     fn read_level() -> Vec<u8> {
@@ -958,6 +1269,59 @@ mod tests {
         // Offsets inside the offset table, or past the data, are refused too.
         assert_eq!(s.handle(&msp(&[inner.clone()], Some(&[0])))[2], 0x13);
         assert_eq!(s.handle(&msp(&[inner], Some(&[500])))[2], 0x13);
+    }
+
+    #[test]
+    fn forward_open_connected_read_and_close() {
+        let s = sim();
+        let mut session = Session::default();
+        // Large Forward Open as pycomm3 sends it: class 3, connection to the message router.
+        let mut fo = vec![LARGE_FORWARD_OPEN, 2, 0x20, 0x06, 0x24, 0x01, 0x0A, 0x05];
+        fo.extend_from_slice(&0u32.to_le_bytes()); // O->T id: ours to pick
+        fo.extend_from_slice(&0x1234_5678u32.to_le_bytes()); // T->O id
+        fo.extend_from_slice(&[7, 0, 0x4D, 0x10, 1, 2, 3, 4, 7, 0, 0, 0]); // serial, vendor, orig, mult
+        fo.extend_from_slice(&[0x01, 0x40, 0x20, 0x00, 0xA0, 0x0F, 0x00, 0x42]); // RPI, params
+        fo.extend_from_slice(&[0x01, 0x40, 0x20, 0x00, 0xA0, 0x0F, 0x00, 0x42]);
+        fo.extend_from_slice(&[0xA3, 3, 0x01, 0x00, 0x20, 0x02, 0x24, 0x01]);
+        let r = s.unconnected(&fo, &mut session);
+        assert_eq!(&r[..3], &[LARGE_FORWARD_OPEN | 0x80, 0, 0], "{r:?}");
+        let ot = u32::from_le_bytes(r[4..8].try_into().unwrap());
+        assert_eq!(&r[8..12], &0x1234_5678u32.to_le_bytes());
+
+        // SendUnitData on that connection carries a Read Tag; the reply names the T->O id.
+        let send = |id: u32, session: &Session| {
+            let msg = read_level();
+            let mut d = vec![0, 0, 0, 0, 0, 0, 2, 0, 0xA1, 0, 4, 0];
+            d.extend_from_slice(&id.to_le_bytes());
+            d.extend_from_slice(&[0xB1, 0]);
+            d.extend_from_slice(&((msg.len() + 2) as u16).to_le_bytes());
+            d.extend_from_slice(&[9, 0]);
+            d.extend_from_slice(&msg);
+            s.connected(&d, session)
+        };
+        let d = send(ot, &session).unwrap();
+        assert_eq!(&d[12..16], &0x1234_5678u32.to_le_bytes());
+        assert_eq!(&d[20..22], &[9, 0], "sequence echoed");
+        assert_eq!(&d[22..25], &[READ_TAG | 0x80, 0, 0]);
+        assert!(send(ot + 1, &session).is_none(), "unknown connection");
+
+        // Forward Close by the same triple.
+        let fc = [FORWARD_CLOSE, 2, 0x20, 0x06, 0x24, 0x01, 0x0A, 0x05, 7, 0, 0x4D, 0x10, 1, 2, 3, 4, 3, 0, 1, 0, 0x20, 2, 0x24, 1];
+        assert_eq!(s.unconnected(&fc, &mut session)[2], 0);
+        assert!(session.connections.is_empty());
+        assert!(send(ot, &session).is_none());
+    }
+
+    #[test]
+    fn identity_and_symbol_instance_paths() {
+        let s = sim();
+        let r = s.handle(&[GET_ATTRIBUTES_ALL, 2, 0x20, 0x01, 0x24, 0x01]);
+        assert_eq!(&r[..3], &[GET_ATTRIBUTES_ALL | 0x80, 0, 0]);
+        assert_eq!(&r[4..6], &VENDOR.to_le_bytes());
+        // Read Tag by Symbol instance (instance 1 is `Level`), as pycomm3 addresses tags.
+        let r = s.handle(&[READ_TAG, 2, 0x20, SYMBOL_CLASS, 0x24, 0x01, 1, 0]);
+        assert_eq!(&r[..3], &[READ_TAG | 0x80, 0, 0], "{r:?}");
+        assert_eq!(&r[4..6], &REAL.to_le_bytes());
     }
 
     #[test]

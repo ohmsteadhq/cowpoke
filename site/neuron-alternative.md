@@ -41,3 +41,5 @@ The Neuron details were checked against its public repository in November 2026. 
 Free to self-host (MIT). [Docs](/docs) · [Source]([SOURCE URL])
 
 Related: [Modbus TCP simulator](/modbus-tcp-simulator) · [OPC UA simulator](/opc-ua-simulator) · [Simulate an S7 PLC](/s7-plc-simulator)
+
+More from Cowpoke: [Modbus TCP simulator](/cowpoke/modbus-tcp-simulator/) · [OPC UA simulator](/cowpoke/opc-ua-simulator/) · [EtherNet/IP simulator](/cowpoke/ethernet-ip-simulator/) · [S7 PLC simulator](/cowpoke/s7-plc-simulator/) · [Sparkplug B simulator](/cowpoke/sparkplug-b-simulator/) · [IO-Link simulator](/cowpoke/io-link-simulator/).

@@ -60,4 +60,4 @@ In client mode the same container is a Sparkplug host: it reads an edge node's o
 | Same tags also on Modbus, OPC UA, EtherNet/IP, S7 | No | Yes |
 | Price | | Free (MIT) |
 
-More from Cowpoke: [OPC UA simulator](/cowpoke/opc-ua-simulator/) · [Modbus TCP simulator](/cowpoke/modbus-tcp-simulator/) · [Neuron alternative](/cowpoke/neuron-alternative/).
+More from Cowpoke: [OPC UA simulator](/cowpoke/opc-ua-simulator/) · [Modbus TCP simulator](/cowpoke/modbus-tcp-simulator/) · [EtherNet/IP simulator](/cowpoke/ethernet-ip-simulator/) · [S7 PLC simulator](/cowpoke/s7-plc-simulator/) · [IO-Link simulator](/cowpoke/io-link-simulator/) · [Neuron alternative](/cowpoke/neuron-alternative/).

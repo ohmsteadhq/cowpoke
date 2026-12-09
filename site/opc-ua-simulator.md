@@ -51,3 +51,5 @@ Desktop simulators such as Prosys and Integration Objects are mature and cover m
 Free to self-host (MIT). [Docs](/docs) · [Source]([SOURCE URL])
 
 Related: [Modbus TCP simulator](/modbus-tcp-simulator) · [Simulate an S7 PLC](/s7-plc-simulator)
+
+More from Cowpoke: [Modbus TCP simulator](/cowpoke/modbus-tcp-simulator/) · [EtherNet/IP simulator](/cowpoke/ethernet-ip-simulator/) · [S7 PLC simulator](/cowpoke/s7-plc-simulator/) · [Sparkplug B simulator](/cowpoke/sparkplug-b-simulator/) · [IO-Link simulator](/cowpoke/io-link-simulator/) · [Neuron alternative](/cowpoke/neuron-alternative/).

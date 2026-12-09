@@ -56,3 +56,5 @@ The same container reads and writes real S7-300/400/1200/1500 PLCs by Siemens ad
 Free to self-host (MIT). [Docs](/docs) · [Source]([SOURCE URL])
 
 Related: [Modbus TCP simulator](/modbus-tcp-simulator) · [OPC UA simulator](/opc-ua-simulator) · [Neuron alternative](/neuron-alternative)
+
+More from Cowpoke: [EtherNet/IP simulator](/cowpoke/ethernet-ip-simulator/) · [Modbus TCP simulator](/cowpoke/modbus-tcp-simulator/) · [OPC UA simulator](/cowpoke/opc-ua-simulator/) · [Sparkplug B simulator](/cowpoke/sparkplug-b-simulator/) · [IO-Link simulator](/cowpoke/io-link-simulator/) · [Neuron alternative](/cowpoke/neuron-alternative/).

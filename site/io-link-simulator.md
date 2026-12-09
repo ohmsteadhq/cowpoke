@@ -62,4 +62,4 @@ The same container reads real sensors through a real ifm IoT Core master by IODD
 | Same values also on Modbus, OPC UA, MQTT | Through a gateway | Built in |
 | Price | Hardware | Free (MIT) |
 
-More from Cowpoke: [Modbus TCP simulator](/cowpoke/modbus-tcp-simulator/) · [Sparkplug B simulator](/cowpoke/sparkplug-b-simulator/) · [S7 PLC simulator](/cowpoke/s7-plc-simulator/).
+More from Cowpoke: [Modbus TCP simulator](/cowpoke/modbus-tcp-simulator/) · [Sparkplug B simulator](/cowpoke/sparkplug-b-simulator/) · [S7 PLC simulator](/cowpoke/s7-plc-simulator/) · [EtherNet/IP simulator](/cowpoke/ethernet-ip-simulator/) · [OPC UA simulator](/cowpoke/opc-ua-simulator/) · [Neuron alternative](/cowpoke/neuron-alternative/).

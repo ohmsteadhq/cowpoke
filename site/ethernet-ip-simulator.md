@@ -59,4 +59,4 @@ The same container reads and writes real ControlLogix and CompactLogix tags by n
 | Other protocols in the same box | No | Modbus, OPC UA, S7, MQTT, IO-Link |
 | Price | Licensed | Free (MIT) |
 
-More from Cowpoke: [S7 PLC simulator](/cowpoke/s7-plc-simulator/) · [Modbus TCP simulator](/cowpoke/modbus-tcp-simulator/) · [OPC UA simulator](/cowpoke/opc-ua-simulator/).
+More from Cowpoke: [S7 PLC simulator](/cowpoke/s7-plc-simulator/) · [Modbus TCP simulator](/cowpoke/modbus-tcp-simulator/) · [OPC UA simulator](/cowpoke/opc-ua-simulator/) · [Sparkplug B simulator](/cowpoke/sparkplug-b-simulator/) · [IO-Link simulator](/cowpoke/io-link-simulator/) · [Neuron alternative](/cowpoke/neuron-alternative/).

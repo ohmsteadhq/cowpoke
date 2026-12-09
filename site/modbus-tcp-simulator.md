@@ -49,3 +49,5 @@ A small Modbus-only image is fine when all you need is a register to poll. Cowpo
 Free to self-host (MIT). [Docs](/docs) · [Source]([SOURCE URL])
 
 Related: [OPC UA simulator](/opc-ua-simulator) · [Simulate an S7 PLC](/s7-plc-simulator)
+
+More from Cowpoke: [OPC UA simulator](/cowpoke/opc-ua-simulator/) · [EtherNet/IP simulator](/cowpoke/ethernet-ip-simulator/) · [S7 PLC simulator](/cowpoke/s7-plc-simulator/) · [Sparkplug B simulator](/cowpoke/sparkplug-b-simulator/) · [IO-Link simulator](/cowpoke/io-link-simulator/) · [Neuron alternative](/cowpoke/neuron-alternative/).

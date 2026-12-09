@@ -12,7 +12,7 @@ Docker Hub listing, synced from `dockerhub.md`.
 | `s7-plc-simulator.md` | simulate siemens s7 plc without hardware, plcsim alternative |
 | `sparkplug-b-simulator.md` | sparkplug b simulator, mqtt edge node simulator docker |
 | `io-link-simulator.md` | io-link master simulator, ifm iot core simulator |
-| `ethernet-ip-simulator.md` | ethernet/ip simulator, controllogix plc simulator. **Held**: needs Forward Open support first (see the note in the file) |
+| `ethernet-ip-simulator.md` | ethernet/ip simulator, controllogix plc simulator. |
 | `dockerhub.md` | the Docker Hub overview for `ohmsteadhq/cowpoke` |
 
 The hub page, ohmstead.io/cowpoke/, has no draft here: it is written directly in

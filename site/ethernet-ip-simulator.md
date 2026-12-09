@@ -4,11 +4,6 @@ description: Simulate a ControlLogix or CompactLogix PLC on the network in Docke
 slug: ethernet-ip-simulator
 ---
 
-<!-- HELD, not on the site (2026-12-08). Checked against Cowpoke 0.2.0: pycomm3 and pylogix fail to connect
-("Forward open failed"; pycomm3 also needs get_plc_info), Ignition and Kepware likely open connections the same way (not tested).
-Publish once the simulator answers Forward Open (connected messaging) and the PLC-info request, then re-test
-with pycomm3 and pylogix and drop the pycomm3/Ignition claims below if any still fail. -->
-
 # EtherNet/IP simulator: a Logix PLC in Docker
 
 Cowpoke simulates an Allen-Bradley ControlLogix or CompactLogix controller on the network, in Docker, with no hardware and no Studio 5000 licence. Your HMI, SCADA, historian or gateway reads and writes its tags by name over EtherNet/IP, the same way it would talk to the real PLC.
@@ -40,13 +35,14 @@ Point your client at the container's address, slot 0 (any slot works), and read 
 
 ## What the simulated controller does
 
-- Answers **Read Tag** and **Write Tag** by symbolic name, sent directly or routed through **Unconnected Send** to any slot.
+- Answers **Read Tag** and **Write Tag** by symbolic name, sent directly, routed through **Unconnected Send** to any slot, or over a **Forward Open** connection, which is how pycomm3, pylogix and most HMIs and gateways talk to a Logix PLC.
+- Lets clients **upload the tag list**, so pycomm3 and pylogix see the tags, and reports the controller name and identity they ask for when connecting.
 - Handles **Multiple Service Packets**, so clients that batch reads get one answer per tag.
 - Answers **ListIdentity**, so the controller shows up when a tool browses the network.
 - Speaks the Logix types: BOOL, SINT, INT, DINT, LINT, REAL, LREAL and STRING. Tag names match case-insensitively, like Logix.
 - Moves values on its own (waves, walks, ramps, sequences), or takes them from your Python test in real time.
 
-It uses unconnected messaging and single elements. Connected (Forward Open) messaging, whole arrays, UDTs other than STRING and tag browsing are on the roadmap.
+Dotted names such as `Batch.ID` show up as members of a structure tag. Whole arrays are on the roadmap.
 
 ## And the client side
 
